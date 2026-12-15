@@ -1,0 +1,2512 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  Bridge,
+  buildSubject,
+  groupAppLink,
+  sanitizeLabel,
+  SUBJECT_LABEL_MAX,
+  type BridgeGateway,
+  type BridgeOptions,
+  type ChannelPort,
+  type IncomingMessage,
+  type ReferencePort
+} from '../src/bridge'
+import { OrcaCli } from '../src/cli'
+import { DEFAULT_CONFIG, type BridgeConfig } from '../src/config'
+import { JournalProgressReader } from '../src/journal'
+import { MappingStore } from '../src/mapping'
+import type { LastRefused } from '../src/protocol'
+import type { BotChatView, TranscriptEntry } from '../src/replies'
+import { createStateFile, fakeEnv, fakeOrcaScript, memoryStorage } from './helpers'
+
+let DatabaseSync: any = null
+try {
+  DatabaseSync = createRequire(import.meta.url)('node:sqlite').DatabaseSync
+} catch {
+  DatabaseSync = null
+}
+
+const skipSqlite = DatabaseSync ? false : 'node:sqlite is unavailable'
+
+const FAST = {
+  // These are units of *virtual* time (see the clock in `setup`), not wall
+  // clock: a slow child process can never eat the wait budget, so the number
+  // of polls is fixed by these values alone. 500 leaves room for the longest
+  // scripted read sequence (4 polls) inside a 2000 ms deadline while keeping a
+  // turn that must time out to a handful of polls instead of hundreds.
+  pollIntervalMs: 500,
+  newChatTimeoutMs: 500,
+  newChatPollMs: 5,
+  replyTimeoutMs: 2000
+}
+
+interface SentRecord {
+  chatId: string
+  input: { markdown: string } | { text: string } | { card: object }
+  options?: { replyTo?: string }
+}
+
+interface CardUpdate {
+  messageId: string
+  card: object
+}
+
+interface SetupOverrides {
+  config?: Partial<BridgeConfig>
+  failMarkdown?: boolean
+  /** Throws for a `{ text }` body containing this marker (to fail the fallback). */
+  failTextMatching?: string
+  failCardSend?: boolean
+  /** Throws for a card sent to this chat/user id only (e.g. a DM detail card). */
+  failCardChat?: string
+  failCardUpdate?: boolean
+  /** Provides updateCard/recallMessage; without it no progress card can be posted. */
+  progress?: boolean
+  options?: Partial<BridgeOptions>
+  mappings?: Record<string, { orcaChatId: string; updatedAt: number }>
+  journal?: JournalProgressReader
+  /** Replaces the fake CLI; used to hold a turn in flight deterministically. */
+  gateway?: BridgeGateway
+  /** Virtual clock seams for the reply-timeout tests. */
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+  /** Provides reaction methods; its calls are recorded. */
+  reactions?: boolean
+  /** Emoji types the fake channel rejects, to exercise the fallback chain. */
+  failReactions?: string[]
+  /** Provides quoted/forwarded reference expansion. */
+  references?: ReferencePort
+}
+
+interface ReactionRecord {
+  messageId: string
+  emoji?: string
+  reactionId?: string
+}
+
+function setup(state: Record<string, unknown>, overrides: SetupOverrides = {}) {
+  const stateFile = createStateFile(state)
+  const cli = new OrcaCli({ command: fakeOrcaScript, env: fakeEnv(stateFile.path) })
+  const storage = memoryStorage(overrides.mappings ? { mappings: overrides.mappings } : {})
+  const mappings = new MappingStore(storage)
+  const sent: SentRecord[] = []
+  const updates: CardUpdate[] = []
+  const recalls: string[] = []
+  const logs: string[] = []
+  const refused: LastRefused[] = []
+  const reactionAdds: ReactionRecord[] = []
+  const reactionRemoves: ReactionRecord[] = []
+  let reactionSeq = 0
+  let cardSeq = 0
+  const channel: ChannelPort = {
+    async send(chatId, input, options) {
+      if (overrides.failMarkdown && 'markdown' in input) {
+        throw new Error('markdown rejected')
+      }
+      if (overrides.failCardSend && 'card' in input) {
+        throw new Error('card rejected')
+      }
+      if (overrides.failCardChat === chatId && 'card' in input) {
+        throw new Error('dm card rejected')
+      }
+      if (
+        overrides.failTextMatching &&
+        'text' in input &&
+        input.text.includes(overrides.failTextMatching)
+      ) {
+        throw new Error('text rejected')
+      }
+      sent.push({ chatId, input, options })
+      return { messageId: 'card' in input ? `card-${(cardSeq += 1)}` : 'out-1' }
+    }
+  }
+  if (overrides.progress) {
+    channel.updateCard = async (messageId, card) => {
+      if (overrides.failCardUpdate) throw new Error('update rejected')
+      updates.push({ messageId, card })
+    }
+    channel.recallMessage = async (messageId) => {
+      recalls.push(messageId)
+    }
+  }
+  if (overrides.reactions) {
+    channel.addReaction = async (messageId, emoji) => {
+      reactionSeq += 1
+      if (overrides.failReactions?.includes(emoji)) throw new Error('reaction rejected')
+      reactionAdds.push({ messageId, emoji })
+      return `reaction-${reactionSeq}`
+    }
+    channel.removeReaction = async (messageId, reactionId) => {
+      reactionRemoves.push({ messageId, reactionId })
+    }
+  }
+  const config: BridgeConfig = {
+    ...DEFAULT_CONFIG,
+    botName: 'TestBot',
+    dmAllowlist: ['ou_user'],
+    groupsEnabled: true,
+    groupAllowlist: ['oc_group'],
+    // The group sender gate is strict; this fixture allows the senders the
+    // group tests use so those tests still exercise the mention and card
+    // rules. Strict-mode behaviour has its own policy tests.
+    groupSenderAllowlist: ['ou_user', 'ou_stranger', 'ou_trusted', 'u_group_user'],
+    // Progress is off by default now; tests that provide updateCard opt in
+    // unless they explicitly pass showProgress.
+    ...(overrides.progress ? { showProgress: true } : {}),
+    ...overrides.config
+  }
+  // Progress tests must not read this machine's real Orca journal: point the
+  // reader at a path that cannot exist unless the test injects its own.
+  const journal =
+    overrides.journal ??
+    (overrides.progress
+      ? new JournalProgressReader({ dbPath: join(tmpdir(), `orca-feishu-missing-${process.pid}.db`) })
+      : undefined)
+  // Virtual clock: deadlines (reply wait, new-chat discovery, drop notices)
+  // advance only when the bridge sleeps. A poll that spawns two child
+  // processes can take hundreds of milliseconds of wall clock, but it costs
+  // one `pollIntervalMs` of virtual time, so a slow machine can no longer
+  // expire a deadline before the scripted transcript is read. Tests that need
+  // to assert elapsed time pass their own `now`/`sleep` pair.
+  let virtualNow = Date.now()
+  const now = overrides.now ?? (() => virtualNow)
+  const sleep =
+    overrides.sleep ??
+    (async (ms: number) => {
+      virtualNow += ms
+    })
+  const bridge = new Bridge({
+    gateway: overrides.gateway ?? cli,
+    channel,
+    mappings,
+    getConfig: () => config,
+    log: (message) => {
+      logs.push(message)
+    },
+    onRefused: (value) => {
+      refused.push(value)
+    },
+    options: { ...FAST, ...overrides.options },
+    journal,
+    references: overrides.references,
+    now,
+    sleep
+  })
+  return {
+    bridge,
+    sent,
+    refused,
+    stateFile,
+    storage,
+    mappings,
+    updates,
+    recalls,
+    logs,
+    config,
+    reactionAdds,
+    reactionRemoves
+  }
+}
+
+function cardHeader(card: object): { template: string; title: { content: string } } {
+  return (card as { header: { template: string; title: { content: string } } }).header
+}
+
+function textOf(record: SentRecord): string | null {
+  return 'text' in record.input ? record.input.text : null
+}
+
+function dm(messageId: string, content = 'hello'): IncomingMessage {
+  return {
+    messageId,
+    chatId: 'oc_dm_1',
+    chatType: 'p2p',
+    senderId: 'ou_user',
+    senderName: 'user-1',
+    content,
+    senderType: 'user',
+    rawContentType: 'text',
+    mentionedBot: false,
+    createTime: Date.now()
+  }
+}
+
+/**
+ * The real `orca agent read` shape of a handoff: a mail envelope around the
+ * body. `ref` is the per-message marker the bridge appends; a test transcript
+ * must carry the same id as the Feishu message it answers.
+ */
+function handoffEntry(body: string, sender = 'user-1', ref?: string): Record<string, string> {
+  const payload = ref ? `${body}\n[ref: ${ref}]` : body
+  return {
+    kind: 'message',
+    role: 'user',
+    text: [
+      '──── From: PLUGIN:FEISHU-BRIDGE (plugin:feishu-bridge) (handoff) ────',
+      `Subject: Feishu: ${sender}`,
+      payload,
+      '[Payload: {"botRequest":{"from":"plugin:feishu-bridge","kind":"handoff"}}]',
+      '[Reply: orca orchestration reply --id msg_1 --from orca_session_id:x --body "..."]',
+      '────────────────────────────────────────────────────────────'
+    ].join('\n')
+  }
+}
+
+// The title Orca actually writes for a plugin handoff: its address prefix plus
+// the subject clipped at a word boundary to the remaining 58 units.
+const TITLE_PREFIX = "plugin:feishu-bridge: "
+const TITLE_SUBJECT_MAX = 58
+
+function clipAtWord(value: string, max: number): string {
+  if (value.length <= max) return value
+  let cut = max - 1
+  const code = value.charCodeAt(cut - 1)
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1
+  const slice = value.slice(0, cut)
+  const space = slice.lastIndexOf(' ')
+  return `${(space > 0 ? slice.slice(0, space) : slice).trimEnd()}…`
+}
+
+function orcaTitle(subject: string): string {
+  return TITLE_PREFIX + clipAtWord(subject, TITLE_SUBJECT_MAX)
+}
+
+/** True when `value` contains a high surrogate without its low half, or vice versa. */
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+      index += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function group(
+  messageId: string,
+  senderId = 'ou_stranger',
+  content = 'hello group'
+): IncomingMessage {
+  return {
+    messageId,
+    chatId: 'oc_group',
+    chatType: 'group',
+    senderId,
+    senderName: 'group-user',
+    chatName: 'security-group',
+    content,
+    senderType: 'user',
+    rawContentType: 'text',
+    mentionedBot: true,
+    createTime: Date.now()
+  }
+}
+
+class ProgressSpyJournal extends JournalProgressReader {
+  reads = 0
+  constructor(private readonly result: { steps: any[]; thinking?: string } | null = null) {
+    super({ dbPath: join(tmpdir(), `orca-feishu-spy-${process.pid}.db`) })
+  }
+  override read(_sessionId: string) {
+    this.reads += 1
+    return this.result
+  }
+}
+
+/**
+ * Waits for every queue to drain. This is event-driven: the bridge resolves
+ * `whenIdle()` exactly when the last turn finishes, so a slow child process
+ * only delays the test, it never fails it. The timer is a deadlock backstop
+ * (a bridge bug that never settles), far above the wall-clock cost of the
+ * bounded poll counts the virtual clock produces.
+ */
+const SETTLE_DEADLOCK_GUARD_MS = 60_000
+
+async function settle(bridge: Bridge): Promise<void> {
+  let guard: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      bridge.whenIdle(),
+      new Promise<never>((_, reject) => {
+        guard = setTimeout(
+          () => reject(new Error('bridge did not settle (deadlock guard)')),
+          SETTLE_DEADLOCK_GUARD_MS
+        )
+      })
+    ])
+  } finally {
+    if (guard !== undefined) clearTimeout(guard)
+  }
+}
+
+/**
+ * An in-memory gateway that completes each turn as soon as its handoff is
+ * sent. With `gateFirst`, the very first handoff stays pending until
+ * `release()`, which keeps exactly one turn in flight for queue tests without
+ * relying on timers or process startup.
+ */
+function scriptedGateway(options: { gateFirst?: boolean } = {}): {
+  gateway: BridgeGateway
+  release: () => void
+  handoffs: string[]
+} {
+  const chats: BotChatView[] = []
+  const transcripts = new Map<string, TranscriptEntry[]>()
+  const handoffs: string[] = []
+  const gates: Array<() => void> = []
+  let chatSeq = 0
+  const gateway: BridgeGateway = {
+    async listChats() {
+      return chats.map((chat) => ({ ...chat }))
+    },
+    async readReply(chatId: string) {
+      return {
+        text: null,
+        state: 'done',
+        entries: (transcripts.get(chatId) ?? []).map((entry) => ({ ...entry })),
+        limited: false
+      }
+    },
+    async sendHandoff({ chat, subject, body }) {
+      if (options.gateFirst && handoffs.length === 0) {
+        await new Promise<void>((resolve) => gates.push(resolve))
+      }
+      let chatId = chat
+      if (chat === 'new') {
+        chatId = `chat-new-${(chatSeq += 1)}`
+        chats.push({
+          id: chatId,
+          // Mirror Orca's real title so discovery sees a realistic value.
+          title: orcaTitle(subject),
+          lastActivityAt: 0,
+          lastSaid: null,
+          closed: false
+        })
+        transcripts.set(chatId, [])
+      }
+      const entries = transcripts.get(chatId) ?? []
+      // Real transcripts start the handoff user entry with its body.
+      entries.push({ kind: 'message', role: 'user', text: body })
+      entries.push({
+        kind: 'message',
+        role: 'assistant',
+        text: `reply ${handoffs.length + 1}`
+      })
+      transcripts.set(chatId, entries)
+      handoffs.push(body)
+    }
+  }
+  return { gateway, handoffs, release: () => gates.shift()?.() }
+}
+
+/** A chat that never answers: `readReply` always reports a busy turn. */
+function idleGateway(): BridgeGateway {
+  return {
+    async listChats() {
+      return [
+        { id: 'chat-1', title: 'Feishu: user-1', lastActivityAt: 0, lastSaid: null, closed: false }
+      ]
+    },
+    async readReply() {
+      return { text: null, state: 'working', entries: [], limited: false }
+    },
+    async sendHandoff() {}
+  }
+}
+
+test('a DM creates a Bot chat, sends a handoff, and forwards the full reply', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'Reply **one**' })
+  try {
+    const decision = await ctx.bridge.handleMessage(dm('m1'))
+    assert.deepEqual(decision, { allowed: true })
+    await settle(ctx.bridge)
+
+    const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
+    assert.equal(after.sent.length, 1)
+    assert.equal(after.sent[0].chat, 'new')
+    assert.equal(after.sent[0].body, '[Feishu DM] user-1: hello\n[ref: m1]')
+    assert.equal(after.sent[0].subject, 'Feishu: user-1')
+
+    assert.equal(ctx.sent.length, 1)
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'Reply **one**' })
+    assert.equal(ctx.sent[0].options?.replyTo, 'm1')
+    const mapping = await ctx.mappings.get('oc_dm_1')
+    assert.equal(mapping?.orcaChatId, 'chat-new-1')
+    assert.equal(typeof mapping?.updatedAt, 'number')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('buildSubject stays inside the 56-unit budget without lone surrogates', () => {
+  const names = [
+    'a'.repeat(200),
+    '汉'.repeat(200),
+    'word '.repeat(80),
+    '😀'.repeat(80),
+    '名字😀'.repeat(60)
+  ]
+  for (const senderName of names) {
+    const subject = buildSubject({ ...dm('m1'), senderName })
+    assert.ok(subject.length <= 56, `${subject.length} <= 56`)
+    assert.ok(subject.startsWith('Feishu: '))
+    assert.equal(hasLoneSurrogate(subject), false)
+  }
+  assert.equal(
+    buildSubject({ ...dm('m1'), senderName: '   ', chatName: undefined }),
+    'Feishu: message'
+  )
+  assert.equal(buildSubject({ ...dm('m1'), senderName: undefined }), 'Feishu: message')
+})
+
+test('a surrogate pair on the truncation boundary is dropped whole', () => {
+  // The label budget is 48 UTF-16 units; 46 letters + one emoji (2 units) fits.
+  const fits = `${'a'.repeat(46)}😀`
+  assert.equal(sanitizeLabel(fits, 'x', SUBJECT_LABEL_MAX), fits)
+  // 47 letters + one emoji is 49 units; the cut must not split the pair.
+  assert.equal(sanitizeLabel(`${'a'.repeat(47)}😀`, 'x', SUBJECT_LABEL_MAX), 'a'.repeat(47))
+})
+
+test('sanitizeLabel drops lone surrogates and folds non-joiner format characters', () => {
+  assert.equal(sanitizeLabel('user\u200Bname', 'x'), 'user name')
+  assert.equal(sanitizeLabel('a\uD800b', 'x'), 'ab')
+  assert.equal(sanitizeLabel('a\uDFFFb', 'x'), 'ab')
+  // ZWNJ and ZWJ are meaningful in names and stay.
+  assert.equal(sanitizeLabel('a‌b‍c', 'x'), 'a‌b‍c')
+  assert.equal(
+    buildSubject({ ...dm('m1'), senderName: 'u\u200Bser' }).includes('\u200B'),
+    false
+  )
+})
+
+test('sanitizeLabel folds all Cc controls and non-joiner format characters', () => {
+  assert.equal(sanitizeLabel('a\u0085b', 'x'), 'a b')
+  assert.equal(sanitizeLabel('a\u0080b', 'x'), 'a b')
+  assert.equal(sanitizeLabel('a\u0001b', 'x'), 'a b')
+  assert.equal(sanitizeLabel('a\u007Fb', 'x'), 'a b')
+  assert.equal(sanitizeLabel('a\u2028b', 'x'), 'a b')
+  assert.equal(sanitizeLabel('a \u0085 b', 'x'), 'a b')
+  assert.equal(sanitizeLabel('\u0085', 'x'), 'x')
+
+  // Orca's UNRENDERABLE_RUN turns Cc, whitespace and non-joiner Cf runs into
+  // one space before writing the title. The subject must be a fixed point of
+  // that normalization, or discovery's includes(subject) can never match.
+  const orcaName = (raw: string): string =>
+    raw.replace(/(?:[\s\p{Cc}\p{Zl}\p{Zp}]|(?![‌‍])\p{Cf})+/gu, ' ').trim()
+  for (const rawSender of ['张\u0085三', '张\u0001三', '张\u007F三', '张\u2028三', '张\u200B三']) {
+    const subject = buildSubject({ ...dm('m1'), senderName: rawSender })
+    assert.equal(subject, 'Feishu: 张 三')
+    assert.equal(orcaName(subject), subject)
+    const title = `plugin:feishu-bridge: ${orcaName(`Feishu: ${rawSender}`)}`
+    assert.ok(title.includes(subject), `${JSON.stringify(title)} includes ${JSON.stringify(subject)}`)
+  }
+})
+
+test('a very long DM sender name still creates, discovers and binds a new chat', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'long-name reply' })
+  try {
+    const senderName = `😀${'长'.repeat(200)}`
+    assert.deepEqual(await ctx.bridge.handleMessage({ ...dm('m1', 'hello'), senderName }), {
+      allowed: true
+    })
+    await settle(ctx.bridge)
+
+    const after = ctx.stateFile.read<{
+      sent: Array<{ subject: string }>
+      chats: Array<{ title: string }>
+    }>()
+    assert.equal(after.sent.length, 1)
+    const subject = after.sent[0].subject
+    assert.ok(subject.length <= 56)
+    assert.equal(hasLoneSurrogate(subject), false)
+    const title = after.chats[0].title
+    assert.ok(title.length <= 80, `${title.length} <= 80 UTF-16 units`)
+    assert.ok(title.includes(subject), 'the stored title keeps the full subject')
+
+    const mapping = await ctx.mappings.get('oc_dm_1')
+    assert.equal(mapping?.orcaChatId, 'chat-new-1')
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'long-name reply' })
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a long group name with no sender name still creates, discovers and binds a new chat', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'long-group reply' })
+  try {
+    const chatName = '群'.repeat(200)
+    assert.deepEqual(
+      await ctx.bridge.handleMessage({ ...group('g1'), chatName, senderName: undefined }),
+      { allowed: true }
+    )
+    await settle(ctx.bridge)
+
+    const after = ctx.stateFile.read<{
+      sent: Array<{ subject: string; body: string }>
+      chats: Array<{ title: string }>
+    }>()
+    assert.equal(after.sent.length, 1)
+    const subject = after.sent[0].subject
+    assert.ok(subject.length <= 56)
+    assert.equal(hasLoneSurrogate(subject), false)
+    const title = after.chats[0].title
+    assert.ok(title.length <= 80)
+    assert.ok(title.includes(subject))
+
+    const mapping = await ctx.mappings.get('oc_group')
+    assert.equal(mapping?.orcaChatId, 'chat-new-1')
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'long-group reply' })
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('an existing chat forwards only replies that appear after the send', async () => {
+  const old = Date.now() - 60_000
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: 'earlier',
+          lastSaid: 'old reply',
+          closed: false
+        }
+      ],
+      readSequence: {
+        'chat-1': [
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' }
+            ]
+          },
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'message', role: 'assistant', text: 'new reply' }
+            ]
+          },
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'message', role: 'assistant', text: 'new reply' }
+            ]
+          },
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'message', role: 'assistant', text: 'new reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm2'),
+              { kind: 'message', role: 'assistant', text: 'third reply' }
+            ]
+          }
+        ]
+      }
+    },
+    { mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 1)
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'new reply' })
+    const first = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
+    assert.equal(first.sent[0].chat, 'chat-1')
+
+    // Next turn: the transcript at send time becomes the new baseline.
+    await ctx.bridge.handleMessage(dm('m2'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 2)
+    assert.deepEqual(ctx.sent[1].input, { markdown: 'third reply' })
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a chat whose lastSaid is null still forwards the transcript reply', async () => {
+  const old = Date.now() - 60_000
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: 'earlier',
+          lastSaid: null,
+          closed: false
+        }
+      ],
+      readSequence: {
+        'chat-1': [
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' }
+            ]
+          },
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'message', role: 'assistant', text: 'reply despite null lastSaid' }
+            ]
+          }
+        ]
+      }
+    },
+    { mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 1)
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'reply despite null lastSaid' })
+    const after = ctx.stateFile.read<{ chats: Array<{ lastSaid: string | null }> }>()
+    assert.equal(after.chats[0].lastSaid, null)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('an unchanged transcript after the send never forwards the previous reply', async () => {
+  const old = Date.now() - 60_000
+  const unchanged = {
+    state: 'done',
+    entries: [
+      { kind: 'message', role: 'user', text: 'earlier' },
+      { kind: 'message', role: 'assistant', text: 'previous reply' }
+    ]
+  }
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: 'earlier',
+          lastSaid: 'previous reply',
+          closed: false
+        }
+      ],
+      readSequence: {
+        'chat-1': [
+          unchanged,
+          unchanged,
+          unchanged,
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'previous reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'message', role: 'assistant', text: 'fresh reply' }
+            ]
+          }
+        ]
+      }
+    },
+    { mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    const markdowns = ctx.sent
+      .filter((record) => 'markdown' in record.input)
+      .map((record) => (record.input as { markdown: string }).markdown)
+    assert.deepEqual(markdowns, ['fresh reply'])
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a partial assistant message while working is not forwarded', async () => {
+  const old = Date.now() - 60_000
+  const partial = {
+    state: 'working',
+    entries: [
+      { kind: 'message', role: 'user', text: 'earlier' },
+      { kind: 'message', role: 'assistant', text: 'old reply' },
+      handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+      { kind: 'message', role: 'assistant', text: 'partial reply' }
+    ]
+  }
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: 'earlier',
+          lastSaid: 'old reply',
+          closed: false
+        }
+      ],
+      readSequence: {
+        'chat-1': [
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' }
+            ]
+          },
+          partial,
+          partial,
+          partial,
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'message', role: 'assistant', text: 'final reply' }
+            ]
+          }
+        ]
+      }
+    },
+    { mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    const markdowns = ctx.sent
+      .filter((record) => 'markdown' in record.input)
+      .map((record) => (record.input as { markdown: string }).markdown)
+    assert.deepEqual(markdowns, ['final reply'])
+    assert.equal(markdowns.includes('partial reply'), false)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('two identical replies in a row are both forwarded', async () => {
+  const old = Date.now() - 60_000
+  const rounds = (extra: Array<Record<string, unknown>>) => [
+    { kind: 'message', role: 'user', text: 'earlier' },
+    { kind: 'message', role: 'assistant', text: 'same reply' },
+    ...extra
+  ]
+  const firstTurn = rounds([
+    handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+    { kind: 'message', role: 'assistant', text: 'same reply' }
+  ])
+  const secondTurn = rounds([
+    handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+    { kind: 'message', role: 'assistant', text: 'same reply' },
+    handoffEntry('[Feishu DM] user-1: again', 'user-1', 'm2'),
+    { kind: 'message', role: 'assistant', text: 'same reply' }
+  ])
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: 'earlier',
+          lastSaid: 'same reply',
+          closed: false
+        }
+      ],
+      readSequence: {
+        'chat-1': [
+          { state: 'done', entries: rounds([]) },
+          { state: 'done', entries: firstTurn },
+          { state: 'done', entries: firstTurn },
+          { state: 'done', entries: secondTurn }
+        ]
+      }
+    },
+    { mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    await ctx.bridge.handleMessage(dm('m2', 'again'))
+    await settle(ctx.bridge)
+    const markdowns = ctx.sent
+      .filter((record) => 'markdown' in record.input)
+      .map((record) => (record.input as { markdown: string }).markdown)
+    assert.deepEqual(markdowns, ['same reply', 'same reply'])
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('no reply within the timeout produces a timeout notice', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: null },
+    { options: { replyTimeoutMs: 60 } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 1)
+    assert.ok('text' in ctx.sent[0].input)
+    assert.match((ctx.sent[0].input as { text: string }).text, /超时/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a rejected markdown send falls back to plain text', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'plain reply' }, { failMarkdown: true })
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 1)
+    assert.deepEqual(ctx.sent[0].input, { text: 'plain reply' })
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a denied DM records the sender open_id and never calls the bot', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'x' }, { config: { dmAllowlist: [] } })
+  try {
+    const decision = await ctx.bridge.handleMessage(dm('m1'))
+    assert.deepEqual(decision, { allowed: false, reason: 'dm_not_allowed' })
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 0)
+    assert.equal(ctx.refused.length, 1)
+    assert.equal(ctx.refused[0].kind, 'dm')
+    assert.equal(ctx.refused[0].id, 'ou_user')
+    assert.equal(ctx.stateFile.read<{ sent?: unknown[] }>().sent, undefined)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('group messages need a direct @-mention and are not recorded when they lack one', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'group reply' })
+  try {
+    const base: IncomingMessage = {
+      ...dm('g1', 'hi group'),
+      chatId: 'oc_group',
+      chatType: 'group',
+      chatName: 'group-1',
+      mentionedBot: false
+    }
+    assert.deepEqual(await ctx.bridge.handleMessage(base), {
+      allowed: false,
+      reason: 'no_mention'
+    })
+    assert.equal(ctx.refused.length, 0)
+
+    assert.deepEqual(await ctx.bridge.handleMessage({ ...base, messageId: 'g2', mentionedBot: true }), {
+      allowed: true
+    })
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 1)
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'group reply' })
+    const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
+    assert.equal(
+      after.sent[0].body,
+      '[Feishu group] group-1 / user-1: hi group\n[ref: g2]'
+    )
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('an @all-only group message is dropped silently; @all plus the bot is forwarded', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'group reply' })
+  try {
+    const allOnly = { ...group('g1'), mentionedBot: false, mentionAll: true }
+    assert.deepEqual(await ctx.bridge.handleMessage(allOnly), {
+      allowed: false,
+      reason: 'mention_all_only'
+    })
+    assert.equal(ctx.refused.length, 0)
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 0)
+
+    assert.deepEqual(
+      await ctx.bridge.handleMessage({ ...allOnly, messageId: 'g2', mentionedBot: true }),
+      { allowed: true }
+    )
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 1)
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'group reply' })
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('the same Feishu message id is handled once', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'once' })
+  try {
+    const first = await ctx.bridge.handleMessage(dm('same-id'))
+    const second = await ctx.bridge.handleMessage(dm('same-id'))
+    assert.deepEqual(first, { allowed: true })
+    assert.deepEqual(second, { allowed: false, reason: 'duplicate' })
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 1)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a DM posts a progress card, updates it to done, and still forwards the reply', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'Reply **one**' }, { progress: true })
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+
+    const cardSends = ctx.sent.filter((record) => 'card' in record.input)
+    const replies = ctx.sent.filter((record) => 'markdown' in record.input)
+    assert.equal(cardSends.length, 1)
+    assert.equal(cardSends[0].options?.replyTo, 'm1')
+    // The final reply is still a normal new message, not a card edit.
+    assert.equal(replies.length, 1)
+    assert.deepEqual(replies[0].input, { markdown: 'Reply **one**' })
+    assert.equal(replies[0].options?.replyTo, 'm1')
+
+    assert.ok(ctx.updates.length >= 1)
+    assert.equal(ctx.updates[0].messageId, 'card-1')
+    const last = cardHeader(ctx.updates.at(-1)!.card)
+    assert.equal(last.template, 'green')
+    assert.match(last.title.content, /已完成/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('showProgress:false posts no progress card but still forwards the reply', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'reply' },
+    { progress: true, config: { showProgress: false } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.filter((record) => 'card' in record.input).length, 0)
+    assert.equal(ctx.sent.filter((record) => 'markdown' in record.input).length, 1)
+    assert.equal(ctx.updates.length, 0)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('progress off by default posts no card and never reads the journal', async () => {
+  const spy = new ProgressSpyJournal()
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'reply' },
+    { progress: true, config: { showProgress: false }, journal: spy }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.filter((record) => 'card' in record.input).length, 0)
+    assert.equal(ctx.sent.filter((record) => 'markdown' in record.input).length, 1)
+    assert.equal(spy.reads, 0)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+const GROUP_TRANSCRIPT = {
+  state: 'working',
+  entries: [
+    { kind: 'message', role: 'user', text: 'earlier' },
+    { kind: 'message', role: 'assistant', text: 'old reply' },
+    { kind: 'message', role: 'user', text: '[Feishu group] security-group / group-user: hello group\n[ref: g1]' },
+    { kind: 'tool', name: 'Bash', state: 'completed' },
+    { kind: 'approval', text: 'Allow Edit /etc/passwd?', pending: true },
+    { kind: 'error', text: 'ENOENT /home/user/secret' }
+  ]
+}
+
+function groupReadingState(finalReply: string) {
+  const old = Date.now() - 60_000
+  return {
+    bots: [],
+    chats: [
+      {
+        id: 'chat-1',
+        title: 'Feishu: group',
+        lastActivityAt: old,
+        lastAsked: 'earlier',
+        lastSaid: 'old reply',
+        closed: false
+      }
+    ],
+    readSequence: {
+      'chat-1': [
+        {
+          state: 'done',
+          entries: [
+            { kind: 'message', role: 'user', text: 'earlier' },
+            { kind: 'message', role: 'assistant', text: 'old reply' }
+          ]
+        },
+        GROUP_TRANSCRIPT,
+        {
+          state: 'done',
+          entries: [
+            { kind: 'message', role: 'user', text: 'earlier' },
+            { kind: 'message', role: 'assistant', text: 'old reply' },
+            {
+              kind: 'message',
+              role: 'user',
+              text: '[Feishu group] security-group / group-user: hello group\n[ref: g1]'
+            },
+            { kind: 'tool', name: 'Bash', state: 'completed' },
+            { kind: 'message', role: 'assistant', text: finalReply }
+          ]
+        }
+      ]
+    }
+  }
+}
+
+test('a group gets only the basic card for an untrusted sender and never reads the journal', async () => {
+  const spy = new ProgressSpyJournal({
+    steps: [{ name: 'Bash', state: 'completed', detail: 'cat .env', output: 'SECRET=1' }],
+    thinking: 'secret thought'
+  })
+  const ctx = setup(groupReadingState('group reply'), {
+    progress: true,
+    mappings: { oc_group: { orcaChatId: 'chat-1', updatedAt: 1 } },
+    journal: spy,
+    config: { dmAllowlist: ['ou_trusted'] }
+  })
+  try {
+    await ctx.bridge.handleMessage(group('g1', 'ou_stranger'))
+    await settle(ctx.bridge)
+
+    const cards = ctx.sent.filter((record) => 'card' in record.input)
+    assert.equal(cards.length, 1)
+    assert.equal(cards[0].chatId, 'oc_group')
+    assert.equal(
+      ctx.sent.some((record) => record.chatId === 'ou_stranger'),
+      false,
+      'an untrusted group member never receives a DM'
+    )
+    assert.equal(spy.reads, 0, 'the group basic card must not read the journal')
+
+    const rendered = ctx.updates.map((update) => JSON.stringify(update.card)).join('\n')
+    assert.match(rendered, /Bash/)
+    for (const hidden of ['secret thought', 'cat .env', 'SECRET=1', 'Allow Edit', 'ENOENT', '/etc/passwd']) {
+      assert.equal(rendered.includes(hidden), false, `${hidden} must stay off the group card`)
+    }
+    assert.ok(
+      ctx.sent.some(
+        (record) =>
+          'markdown' in record.input && record.input.markdown === 'group reply'
+      )
+    )
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a group sender without an open_id never gets detail, even if its id is allowlisted', async () => {
+  const spy = new ProgressSpyJournal()
+  const ctx = setup(groupReadingState('group reply'), {
+    progress: true,
+    mappings: { oc_group: { orcaChatId: 'chat-1', updatedAt: 1 } },
+    journal: spy,
+    config: { dmAllowlist: ['u_group_user'] }
+  })
+  try {
+    await ctx.bridge.handleMessage(group('g1', 'u_group_user'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.filter((record) => 'card' in record.input).length, 1)
+    assert.equal(ctx.sent.some((record) => record.chatId === 'u_group_user'), false)
+    assert.equal(spy.reads, 0)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a trusted group sender gets a private detail card while the group keeps the basic card', async () => {
+  const spy = new ProgressSpyJournal({
+    steps: [{ name: 'Bash', state: 'completed', detail: 'npm test', output: 'PASS 12' }],
+    thinking: '检查项目结构'
+  })
+  const ctx = setup(groupReadingState('group reply'), {
+    progress: true,
+    mappings: { oc_group: { orcaChatId: 'chat-1', updatedAt: 1 } },
+    journal: spy,
+    config: { dmAllowlist: ['ou_trusted'] }
+  })
+  try {
+    await ctx.bridge.handleMessage(group('g1', 'ou_trusted'))
+    await settle(ctx.bridge)
+
+    const cards = ctx.sent.filter((record) => 'card' in record.input)
+    assert.equal(cards.length, 2)
+    assert.deepEqual(
+      cards.map((record) => record.chatId),
+      ['oc_group', 'ou_trusted']
+    )
+    // The private card belongs to the sender, not the group message.
+    assert.equal(cards[1].options, undefined)
+    assert.ok(spy.reads > 0, 'a detail card may read the journal')
+
+    const groupCard = ctx.updates
+      .filter((update) => update.messageId === 'card-1')
+      .map((update) => JSON.stringify(update.card))
+      .join('\n')
+    const privateCard = ctx.updates
+      .filter((update) => update.messageId === 'card-2')
+      .map((update) => JSON.stringify(update.card))
+      .join('\n')
+
+    assert.match(privateCard, /群：security-group/)
+    assert.match(privateCard, /原消息：hello group/)
+    assert.match(privateCard, /💭 检查项目结构/)
+    assert.match(privateCard, /Bash：npm test/)
+    assert.match(privateCard, /↳ PASS 12/)
+    assert.match(privateCard, /Allow Edit/)
+    assert.match(privateCard, /ENOENT/)
+
+    assert.doesNotMatch(groupCard, /💭/)
+    assert.doesNotMatch(groupCard, /npm test/)
+    assert.doesNotMatch(groupCard, /PASS 12/)
+    assert.doesNotMatch(groupCard, /Allow Edit/)
+    assert.doesNotMatch(groupCard, /ENOENT/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a failed private detail card degrades to the group basic card and still forwards replies', async () => {
+  const spy = new ProgressSpyJournal()
+  const ctx = setup(groupReadingState('group reply'), {
+    progress: true,
+    mappings: { oc_group: { orcaChatId: 'chat-1', updatedAt: 1 } },
+    journal: spy,
+    config: { dmAllowlist: ['ou_trusted'] },
+    failCardChat: 'ou_trusted'
+  })
+  try {
+    await ctx.bridge.handleMessage(group('g1', 'ou_trusted'))
+    await settle(ctx.bridge)
+
+    assert.equal(
+      ctx.sent.filter((record) => 'card' in record.input).length,
+      1,
+      'only the group basic card was posted'
+    )
+    assert.ok(ctx.logs.some((line) => line.includes('私聊细节卡发送失败')))
+    assert.ok(ctx.logs.some((line) => line.includes('仅保留群基础卡')))
+    assert.ok(
+      ctx.sent.some(
+        (record) =>
+          record.chatId === 'oc_group' &&
+          'markdown' in record.input &&
+          record.input.markdown === 'group reply'
+      )
+    )
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a failed group card with a working private card still posts the timeout notice', async () => {
+  const spy = new ProgressSpyJournal()
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: null },
+    {
+      progress: true,
+      journal: spy,
+      config: { dmAllowlist: ['ou_trusted'] },
+      failCardChat: 'oc_group',
+      options: { replyTimeoutMs: 60 }
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(group('g1', 'ou_trusted'))
+    await settle(ctx.bridge)
+
+    const cards = ctx.sent.filter((record) => 'card' in record.input)
+    assert.equal(cards.length, 1, 'the group card failed, only the private card exists')
+    assert.equal(cards[0].chatId, 'ou_trusted')
+
+    const notices = ctx.sent
+      .filter((record) => record.chatId === 'oc_group')
+      .map(textOf)
+      .filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1, 'the group still gets one plain-text notice')
+    assert.match(notices[0], /超时/)
+    assert.ok(ctx.logs.some((line) => line.includes('进度卡片发送失败')))
+
+    const last = cardHeader(ctx.updates.at(-1)!.card)
+    assert.equal(last.template, 'orange')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a failed group card with a working private card still forwards the reply', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'Reply **one**' },
+    {
+      progress: true,
+      config: { dmAllowlist: ['ou_trusted'] },
+      failCardChat: 'oc_group'
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(group('g1', 'ou_trusted'))
+    await settle(ctx.bridge)
+
+    const cards = ctx.sent.filter((record) => 'card' in record.input)
+    assert.equal(cards.length, 1)
+    assert.equal(cards[0].chatId, 'ou_trusted')
+
+    const replies = ctx.sent.filter(
+      (record) => record.chatId === 'oc_group' && 'markdown' in record.input
+    )
+    assert.equal(replies.length, 1)
+    assert.deepEqual(replies[0].input, { markdown: 'Reply **one**' })
+    assert.equal(
+      ctx.sent.some((record) => (textOf(record) ?? '').includes('转发失败')),
+      false
+    )
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('without updateCard no progress card is posted', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'reply' })
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.filter((record) => 'card' in record.input).length, 0)
+    assert.equal(ctx.sent.filter((record) => 'markdown' in record.input).length, 1)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a timeout updates the card instead of sending a second notice', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: null },
+    { progress: true, options: { replyTimeoutMs: 60 } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(
+      ctx.sent.some((record) => (textOf(record) ?? '').includes('超时')),
+      false
+    )
+    const last = cardHeader(ctx.updates.at(-1)!.card)
+    assert.equal(last.template, 'orange')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a failed progress card send still forwards the reply', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'reply' },
+    { progress: true, failCardSend: true }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.filter((record) => 'markdown' in record.input).length, 1)
+    assert.equal(ctx.updates.length, 0)
+    assert.ok(ctx.logs.some((line) => line.includes('进度卡片发送失败')))
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('the card shows only the current turn, plus pending approval and error text', async () => {
+  const old = Date.now() - 60_000
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: 'earlier',
+          lastSaid: 'old reply',
+          closed: false
+        }
+      ],
+      replies: { 'chat-1': 'final reply' },
+      autoReply: 'final reply',
+      readSequence: {
+        'chat-1': [
+          {
+            // Consumed as the pre-send baseline; must not reach the card.
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier question' },
+              { kind: 'tool', name: 'OldTool', state: 'completed' },
+              { kind: 'message', role: 'assistant', text: 'old reply' }
+            ]
+          },
+          {
+            state: 'working',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier question' },
+              { kind: 'tool', name: 'OldTool', state: 'completed' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'tool', name: 'Bash', state: 'completed' },
+              { kind: 'tool', name: 'Read', state: 'running' },
+              { kind: 'approval', text: 'Allow Edit?', pending: true },
+              { kind: 'error', text: 'boom' }
+            ]
+          },
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier question' },
+              { kind: 'tool', name: 'OldTool', state: 'completed' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'tool', name: 'Bash', state: 'completed' },
+              { kind: 'message', role: 'assistant', text: 'final reply' }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      progress: true,
+      mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } }
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+
+    const first = JSON.stringify(ctx.updates[0]?.card ?? {})
+    assert.match(first, /Bash/)
+    assert.match(first, /Read/)
+    assert.doesNotMatch(first, /OldTool/)
+    assert.match(first, /等待确认：Allow Edit\?/)
+    assert.match(first, /⚠️ boom/)
+
+    const last = JSON.stringify(ctx.updates.at(-1)?.card ?? {})
+    assert.match(last, /已完成/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a failed forward updates the card to failed without a second notice', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'reply' },
+    { progress: true, failMarkdown: true, failTextMatching: 'reply' }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(
+      ctx.sent.some((record) => (textOf(record) ?? '').includes('转发失败')),
+      false
+    )
+    const last = cardHeader(ctx.updates.at(-1)!.card)
+    assert.equal(last.template, 'red')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a failed forward without a card sends the failure notice', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'reply' },
+    { failMarkdown: true, failTextMatching: 'reply' }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /转发失败/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('the progress card shows thinking and tool detail from the journal', { skip: skipSqlite }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-feishu-journal-test-'))
+  const dbPath = join(dir, 'agent-session-domain.db')
+  const db = new DatabaseSync(dbPath)
+  db.exec(`CREATE TABLE journal_items (
+    session_id TEXT, item_id TEXT, ordinal INTEGER, kind TEXT, message_role TEXT,
+    root INTEGER, hidden INTEGER, subagent_row INTEGER, payload_json TEXT
+  )`)
+  const insert = db.prepare(
+    `INSERT INTO journal_items
+     (session_id, item_id, ordinal, kind, message_role, root, hidden, subagent_row, payload_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+  const rows: Array<Record<string, unknown>> = [
+    { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'old' }] },
+    { kind: 'message', role: 'reasoning', blocks: [{ type: 'text', text: 'old thought' }] },
+    {
+      kind: 'tool-call',
+      name: 'Bash',
+      state: 'completed',
+      input: { command: 'old cmd' },
+      output: { head: 'old out' }
+    },
+    { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hi' }] },
+    { kind: 'message', role: 'reasoning', blocks: [{ type: 'text', text: '检查项目结构' }] },
+    { kind: 'tool-call', name: 'Read', state: 'running', input: { file_path: 'src/a.ts' } },
+    {
+      kind: 'tool-call',
+      name: 'Bash',
+      state: 'completed',
+      input: { command: 'npm test' },
+      output: { head: 'PASS 12\nmore lines' }
+    }
+  ]
+  rows.forEach((body, index) => {
+    insert.run(
+      'chat-1',
+      `item-${index + 1}`,
+      index + 1,
+      String(body.kind ?? ''),
+      String(body.role ?? ''),
+      1,
+      0,
+      0,
+      JSON.stringify({ itemId: `item-${index + 1}`, body })
+    )
+  })
+  db.close()
+
+  const old = Date.now() - 60_000
+  const journal = new JournalProgressReader({ dbPath })
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: 'earlier',
+          lastSaid: 'old reply',
+          closed: false
+        }
+      ],
+      readSequence: {
+        'chat-1': [
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' }
+            ]
+          },
+          {
+            state: 'working',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1')
+            ]
+          },
+          {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'user', text: 'earlier' },
+              { kind: 'message', role: 'assistant', text: 'old reply' },
+              handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+              { kind: 'message', role: 'assistant', text: 'final reply' }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      progress: true,
+      mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+      journal
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    const cards = ctx.updates.map((update) => JSON.stringify(update.card))
+    const rich = cards.find((card) => card.includes('💭'))
+    assert.ok(rich, 'a card update should carry the thinking summary')
+    assert.match(rich!, /💭 检查项目结构/)
+    assert.match(rich!, /Read：src\/a\.ts/)
+    assert.match(rich!, /Bash：npm test/)
+    assert.match(rich!, /↳ PASS 12/)
+    assert.doesNotMatch(rich!, /old thought/)
+    assert.doesNotMatch(rich!, /old cmd/)
+    assert.ok(ctx.sent.some((record) => 'markdown' in record.input && record.input.markdown === 'final reply'))
+  } finally {
+    ctx.bridge.stop()
+    ctx.stateFile.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('without a progress card the local journal is never read', async () => {
+  class SpyJournal extends JournalProgressReader {
+    reads = 0
+    override read(_sessionId: string) {
+      this.reads += 1
+      return null
+    }
+  }
+  const spy = new SpyJournal({ dbPath: join(tmpdir(), `orca-feishu-unused-${process.pid}.db`) })
+  const ctx = setup({ bots: [], chats: [], autoReply: 'plain reply' }, { journal: spy })
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(spy.reads, 0)
+    assert.ok(ctx.sent.some((record) => 'markdown' in record.input && record.input.markdown === 'plain reply'))
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a previous turn finishing after our send is not forwarded as this reply', async () => {
+  const old = Date.now() - 60_000
+  const previousHandoff = handoffEntry('[Feishu DM] user-1: first', 'user-1', 'm0')
+  const previousReply = { kind: 'message', role: 'assistant', text: 'reply to first' }
+  const ourHandoff = handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1')
+  const previousWorking = { state: 'working', entries: [previousHandoff] }
+  const previousDone = { state: 'done', entries: [previousHandoff, previousReply] }
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: '[Feishu DM] user-1: first',
+          lastSaid: null,
+          closed: false
+        }
+      ],
+      readSequence: {
+        'chat-1': [
+          previousWorking,
+          previousWorking,
+          previousDone,
+          previousDone,
+          { state: 'working', entries: [previousHandoff, previousReply, ourHandoff] },
+          {
+            state: 'done',
+            entries: [
+              previousHandoff,
+              previousReply,
+              ourHandoff,
+              { kind: 'message', role: 'assistant', text: 'reply to hello' }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+      options: { replyTimeoutMs: 4000 }
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    const markdowns = ctx.sent
+      .filter((record) => 'markdown' in record.input)
+      .map((record) => (record.input as { markdown: string }).markdown)
+    assert.deepEqual(markdowns, ['reply to hello'])
+    assert.equal(markdowns.includes('reply to first'), false)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('the saved reply timeout (minutes) bounds an unanswered turn', async () => {
+  let clock = 0
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      gateway: idleGateway(),
+      mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+      config: { replyTimeoutMinutes: 1 },
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      // Clear FAST's test override so the saved minutes decide.
+      options: { pollIntervalMs: 50, replyTimeoutMs: undefined }
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /超时/)
+    assert.ok(clock >= 60_000, 'waits the configured minute')
+    assert.ok(clock < 60_000 + 50)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('BridgeOptions.replyTimeoutMs still overrides the saved minutes', async () => {
+  let clock = 0
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      gateway: idleGateway(),
+      mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+      config: { replyTimeoutMinutes: 60 },
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      options: { pollIntervalMs: 50, replyTimeoutMs: 4000 }
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.ok(clock >= 4000, 'the explicit override wins over the config')
+    assert.ok(clock < 4000 + 50)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a config change while waiting applies to the next turn, not the current one', async () => {
+  let clock = 0
+  let changed = false
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      gateway: idleGateway(),
+      mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+      config: { replyTimeoutMinutes: 1 },
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+        if (!changed && clock >= 1000) {
+          // The owner saves 3 minutes while the first message is still waiting.
+          ctx.config.replyTimeoutMinutes = 3
+          changed = true
+        }
+      },
+      // Clear FAST's test override so the saved minutes decide.
+      options: { pollIntervalMs: 50, replyTimeoutMs: undefined }
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    const firstElapsed = clock
+    assert.ok(firstElapsed >= 60_000, 'the in-flight wait keeps its original deadline')
+    assert.ok(firstElapsed < 60_000 + 50)
+
+    await ctx.bridge.handleMessage(dm('m2'))
+    await settle(ctx.bridge)
+    const secondElapsed = clock - firstElapsed
+    assert.ok(secondElapsed >= 180_000, 'the next turn uses the saved 3 minutes')
+    assert.ok(secondElapsed < 180_000 + 50)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a done turn whose matched handoff has no new assistant text is not forwarded', async () => {
+  const old = Date.now() - 60_000
+  const baseline = [
+    { kind: 'message', role: 'user', text: 'earlier' },
+    { kind: 'message', role: 'assistant', text: 'old answer' }
+  ]
+  const after = [
+    ...baseline,
+    handoffEntry('[Feishu DM] user-1: hello', 'user-1', 'm1'),
+    { kind: 'tool', name: 'Bash', state: 'completed' }
+  ]
+  const ctx = setup(
+    {
+      bots: [],
+      chats: [
+        {
+          id: 'chat-1',
+          title: 'Feishu: user-1',
+          lastActivityAt: old,
+          lastAsked: 'earlier',
+          lastSaid: 'old answer',
+          closed: false
+        }
+      ],
+      readSequence: {
+        'chat-1': [
+          { state: 'done', entries: baseline },
+          { state: 'done', entries: after }
+        ]
+      }
+    },
+    {
+      mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+      options: { replyTimeoutMs: 2000 }
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    // The old fallback forwarded the newest assistant text ("old answer") here.
+    const markdowns = ctx.sent
+      .filter((record) => 'markdown' in record.input)
+      .map((record) => (record.input as { markdown: string }).markdown)
+    assert.deepEqual(markdowns, [])
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /超时/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a late reply to the first of two identical texts is not forwarded to the second', async () => {
+  let clock = 0
+  const entries: TranscriptEntry[] = [
+    { kind: 'message', role: 'user', text: 'earlier' },
+    { kind: 'message', role: 'assistant', text: 'old reply' }
+  ]
+  const handoffs: string[] = []
+  let readsAfterSecond = 0
+  let secondHandoffAdded = false
+  const gateway: BridgeGateway = {
+    async listChats() {
+      return [
+        { id: 'chat-1', title: 'Feishu: user-1', lastActivityAt: 0, lastSaid: null, closed: false }
+      ]
+    },
+    async readReply() {
+      if (handoffs.length === 2) {
+        readsAfterSecond += 1
+        if (readsAfterSecond === 1) {
+          // The first turn finishes late while the second one waits: the
+          // transcript changes, but the second handoff is not in it yet.
+          return {
+            text: null,
+            state: 'done',
+            entries: [
+              ...entries,
+              { kind: 'message', role: 'assistant', text: 'reply to first' }
+            ],
+            limited: false
+          }
+        }
+        if (!secondHandoffAdded) {
+          secondHandoffAdded = true
+          entries.push({ kind: 'message', role: 'assistant', text: 'reply to first' })
+          entries.push({ kind: 'message', role: 'user', text: handoffs[1] ?? '' })
+          entries.push({ kind: 'message', role: 'assistant', text: 'reply to second' })
+        }
+      }
+      return {
+        text: null,
+        state: handoffs.length === 2 ? 'done' : 'working',
+        entries: entries.map((entry) => ({ ...entry })),
+        limited: false
+      }
+    },
+    async sendHandoff({ body }) {
+      handoffs.push(body)
+      if (handoffs.length === 1) entries.push({ kind: 'message', role: 'user', text: body })
+      // The second handoff reaches the transcript only later.
+    }
+  }
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      gateway,
+      mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+      config: { replyTimeoutMinutes: 1 },
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      // Clear FAST's test override so the saved minutes decide.
+      options: { pollIntervalMs: 50, replyTimeoutMs: undefined }
+    }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1', 'hello'))
+    await ctx.bridge.handleMessage(dm('m2', 'hello'))
+    await settle(ctx.bridge)
+    const markdowns = ctx.sent
+      .filter((record) => 'markdown' in record.input)
+      .map((record) => (record.input as { markdown: string }).markdown)
+    assert.deepEqual(markdowns, ['reply to second'])
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1, 'only the first turn timed out')
+    assert.match(notices[0], /超时/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a full conversation queue drops messages and sends one notice', async () => {
+  const scripted = scriptedGateway({ gateFirst: true })
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      gateway: scripted.gateway,
+      options: { queueLimit: 2, queueNoticeIntervalMs: 60_000 }
+    }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1')), { allowed: true })
+    // m1 is in flight; m2 and m3 fill the two pending slots.
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m2')), { allowed: true })
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m3')), { allowed: true })
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m4')), {
+      allowed: false,
+      reason: 'queue_full'
+    })
+    // The second overflow is dropped too, but the notice is throttled per chat.
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m5')), {
+      allowed: false,
+      reason: 'queue_full'
+    })
+
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /消息较多，请稍后再试/)
+
+    scripted.release()
+    await settle(ctx.bridge)
+    assert.equal(scripted.handoffs.length, 3)
+
+    // Once the queue has drained, the same chat accepts messages again.
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m6')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.equal(scripted.handoffs.length, 4)
+    assert.equal(ctx.sent.filter((record) => textOf(record) !== null).length, 1)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a queue below its limit accepts every message', async () => {
+  const scripted = scriptedGateway()
+  const ctx = setup(
+    { bots: [], chats: [] },
+    { gateway: scripted.gateway, options: { queueLimit: 5 } }
+  )
+  try {
+    for (const id of ['m1', 'm2', 'm3']) {
+      assert.deepEqual(await ctx.bridge.handleMessage(dm(id)), { allowed: true })
+    }
+    await settle(ctx.bridge)
+    assert.equal(scripted.handoffs.length, 3)
+    assert.equal(ctx.sent.filter((record) => textOf(record) !== null).length, 0)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a sender over the token bucket is dropped and notices once', async () => {
+  const scripted = scriptedGateway()
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      gateway: scripted.gateway,
+      options: { senderRateLimit: 2, senderRateWindowMs: 60_000 }
+    }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1')), { allowed: true })
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m2')), { allowed: true })
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m3')), {
+      allowed: false,
+      reason: 'rate_limited'
+    })
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m4')), {
+      allowed: false,
+      reason: 'rate_limited'
+    })
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /频繁，请稍后再试/)
+
+    await settle(ctx.bridge)
+    assert.equal(scripted.handoffs.length, 2)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a new-chat handoff fails closed when the pre-send chat list cannot be read', async () => {
+  let handoffs = 0
+  const gateway: BridgeGateway = {
+    async listChats() {
+      throw new Error('chats down')
+    },
+    async readReply() {
+      throw new Error('the reply path must not run')
+    },
+    async sendHandoff() {
+      handoffs += 1
+    }
+  }
+  const ctx = setup({ bots: [], chats: [] }, { gateway })
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1')), { allowed: true })
+    await settle(ctx.bridge)
+
+    assert.equal(handoffs, 0, 'no handoff without a pre-send baseline')
+    assert.equal(await ctx.mappings.get('oc_dm_1'), null, 'no mapping is saved')
+    assert.ok(ctx.logs.some((line) => line.includes('读取 Bot 会话失败')))
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /无法读取 Orca Bot 会话/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a malformed chat-list response is treated as a failed read', async () => {
+  let handoffs = 0
+  const gateway: BridgeGateway = {
+    async listChats() {
+      return null as unknown as BotChatView[]
+    },
+    async readReply() {
+      throw new Error('the reply path must not run')
+    },
+    async sendHandoff() {
+      handoffs += 1
+    }
+  }
+  const ctx = setup({ bots: [], chats: [] }, { gateway })
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.equal(handoffs, 0)
+    assert.equal(await ctx.mappings.get('oc_dm_1'), null)
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /无法读取 Orca Bot 会话/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a chat-list response without chats fails closed and keeps the old mapping', async () => {
+  // The real CLI path: `{ok:true,result:{bot}}` has no chat array at all, so
+  // OrcaCli.listChats must throw instead of returning an empty baseline.
+  const ctx = setup(
+    { bots: [], chatsRaw: { bot: 'TestBot' }, autoReply: 'x' },
+    { mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } } }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1')), { allowed: true })
+    await settle(ctx.bridge)
+    const after = ctx.stateFile.read<{ sent?: unknown[] }>()
+    assert.equal(after.sent, undefined, 'no handoff was sent')
+    const mapping = await ctx.mappings.get('oc_dm_1')
+    assert.equal(mapping?.orcaChatId, 'chat-1', 'the old mapping is not deleted')
+    assert.ok(ctx.logs.some((line) => line.includes('读取 Bot 会话失败')))
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /无法读取 Orca Bot 会话/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('queued chat-list failures send one notice per window and still retry', async () => {
+  let clock = 0
+  let listCalls = 0
+  const gateway: BridgeGateway = {
+    async listChats() {
+      listCalls += 1
+      throw new Error('chats down')
+    },
+    async readReply() {
+      throw new Error('the reply path must not run')
+    },
+    async sendHandoff() {}
+  }
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      gateway,
+      now: () => clock,
+      sleep: async () => {},
+      options: { queueNoticeIntervalMs: 60_000 }
+    }
+  )
+  try {
+    for (const id of ['m1', 'm2', 'm3']) {
+      assert.deepEqual(await ctx.bridge.handleMessage(dm(id)), { allowed: true })
+    }
+    await settle(ctx.bridge)
+    assert.equal(listCalls, 3, 'every queued message retries the read')
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1, 'three failures in the window send one notice')
+    assert.match(notices[0], /无法读取 Orca Bot 会话/)
+
+    clock += 60_000
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m4')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.equal(listCalls, 4)
+    const all = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(all.length, 2, 'the next window sends the notice again')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a chat-list read failure keeps an existing mapping and does not send', async () => {
+  let handoffs = 0
+  const gateway: BridgeGateway = {
+    async listChats() {
+      throw new Error('chats down')
+    },
+    async readReply() {
+      throw new Error('the reply path must not run')
+    },
+    async sendHandoff() {
+      handoffs += 1
+    }
+  }
+  const ctx = setup(
+    { bots: [], chats: [] },
+    { gateway, mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(handoffs, 0)
+    const mapping = await ctx.mappings.get('oc_dm_1')
+    assert.equal(mapping?.orcaChatId, 'chat-1', 'a read failure is not a deleted chat')
+    const notices = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /无法读取 Orca Bot 会话/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('after a read failure the same Feishu chat reuses its mapping', async () => {
+  let listCalls = 0
+  let sent = false
+  const entries: TranscriptEntry[] = []
+  const gateway: BridgeGateway = {
+    async listChats() {
+      listCalls += 1
+      if (listCalls === 1) throw new Error('transient read failure')
+      return [
+        { id: 'chat-1', title: 'Feishu: user-1', lastActivityAt: 0, lastSaid: null, closed: false }
+      ]
+    },
+    async readReply() {
+      return {
+        text: null,
+        state: sent ? 'done' : 'working',
+        entries: sent ? [...entries, { kind: 'message', role: 'assistant', text: 'recovered reply' }] : [],
+        limited: false
+      }
+    },
+    async sendHandoff({ chat, body }) {
+      assert.equal(chat, 'chat-1')
+      sent = true
+      entries.push({ kind: 'message', role: 'user', text: body })
+    }
+  }
+  const ctx = setup(
+    { bots: [], chats: [] },
+    { gateway, mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(sent, false)
+    assert.equal((await ctx.mappings.get('oc_dm_1'))?.orcaChatId, 'chat-1')
+
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m2')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.equal(sent, true)
+    assert.equal((await ctx.mappings.get('oc_dm_1'))?.orcaChatId, 'chat-1')
+    const replies = ctx.sent
+      .filter((record) => 'markdown' in record.input)
+      .map((record) => (record.input as { markdown: string }).markdown)
+    assert.deepEqual(replies, ['recovered reply'])
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a confirmed missing mapped chat is removed before a new chat is discovered', async () => {
+  const scripted = scriptedGateway()
+  const ctx = setup(
+    { bots: [], chats: [] },
+    { gateway: scripted.gateway, mappings: { oc_dm_1: { orcaChatId: 'chat-gone', updatedAt: 1 } } }
+  )
+  try {
+    await ctx.bridge.handleMessage(dm('m1'))
+    await settle(ctx.bridge)
+    assert.equal(scripted.handoffs.length, 1)
+    assert.equal((await ctx.mappings.get('oc_dm_1'))?.orcaChatId, 'chat-new-1')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('handoff bodies keep Markdown newlines but drop controls and bidi', async () => {
+  const rlo = String.fromCharCode(0x202e)
+  const nel = String.fromCharCode(0x0085)
+  const nul = String.fromCharCode(0)
+  const content = `\`\`\`ts\n\tconst a = 1\n\`\`\`\na${rlo}b${nel}c${nul}d`
+  const ctx = setup({ bots: [], chats: [], autoReply: 'ok' })
+  try {
+    await ctx.bridge.handleMessage(dm('m1', content))
+    await settle(ctx.bridge)
+    const after = ctx.stateFile.read<{ sent: Array<{ body: string }> }>()
+    assert.equal(after.sent.length, 1)
+    const body = after.sent[0].body
+    assert.ok(body.includes('```ts\n\tconst a = 1\n```'), 'the code block and tab survive')
+    assert.ok(body.includes('abcd'))
+    for (const bad of [rlo, nel, nul]) {
+      assert.equal(body.includes(bad), false)
+    }
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a lone surrogate is removed so the written body matches the matched body', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'ok' })
+  // U+D800 has no low half; written to disk as-is it would become U+FFFD and
+  // the handoff body would never match the transcript.
+  const content = `a${String.fromCharCode(0xd800)}b\rc`
+  try {
+    await ctx.bridge.handleMessage(dm('m1', content))
+    await settle(ctx.bridge)
+    const after = ctx.stateFile.read<{ sent: Array<{ body: string }> }>()
+    assert.equal(after.sent.length, 1)
+    // The same string the bridge wrote is the one the transcript carries, so
+    // the reply was matched and forwarded instead of timing out.
+    assert.equal(after.sent[0].body, '[Feishu DM] user-1: abc\n[ref: m1]')
+    assert.deepEqual(ctx.sent.map((record) => ('markdown' in record.input ? record.input.markdown : null)).filter(Boolean), [
+      'ok'
+    ])
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('allowed messages never record a refusal', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'ok' })
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.equal(ctx.refused.length, 0)
+    assert.equal(ctx.sent.length, 1)
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'ok' })
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('OnIt marks a processing turn and is removed after the reply', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'ok' }, { reactions: true })
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.deepEqual(ctx.reactionAdds, [{ messageId: 'm1', emoji: 'OnIt' }])
+    // Removal uses the exact reaction id returned by addReaction, never an
+    // emoji lookup (which would need a read scope and could hit another app).
+    assert.deepEqual(ctx.reactionRemoves, [{ messageId: 'm1', reactionId: 'reaction-1' }])
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('the reaction falls back to EYES and THUMBSUP when the tenant rejects earlier ones', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'ok' },
+    { reactions: true, failReactions: ['OnIt', 'EYES'] }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.deepEqual(ctx.reactionAdds, [{ messageId: 'm1', emoji: 'THUMBSUP' }])
+    // The successful add was the third attempt, so its id is reaction-3.
+    assert.deepEqual(ctx.reactionRemoves, [{ messageId: 'm1', reactionId: 'reaction-3' }])
+    // All failures are non-blocking.
+    assert.deepEqual(ctx.sent[0].input, { markdown: 'ok' })
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('onItReaction:false adds no reaction, and commands never add one', async () => {
+  const off = setup(
+    { bots: [], chats: [], autoReply: 'ok' },
+    { reactions: true, config: { onItReaction: false } }
+  )
+  try {
+    await off.bridge.handleMessage(dm('m1'))
+    await settle(off.bridge)
+    assert.deepEqual(off.reactionAdds, [])
+  } finally {
+    off.stateFile.cleanup()
+  }
+
+  const commands = setup({ bots: [], chats: [] }, { reactions: true })
+  try {
+    await commands.bridge.handleMessage(dm('m1', '/status'))
+    await settle(commands.bridge)
+    assert.deepEqual(commands.reactionAdds, [])
+  } finally {
+    commands.stateFile.cleanup()
+  }
+})
+
+test('owner-dm sends a group turn privately with an AppLink and nothing to the group', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'group answer' },
+    {
+      reactions: true,
+      config: { groupReplyMode: 'owner-dm' }
+    }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(group('g1')), { allowed: true })
+    await settle(ctx.bridge)
+    // No reaction and no reply in the group.
+    assert.deepEqual(ctx.reactionAdds, [])
+    assert.equal(ctx.sent.some((record) => record.chatId === 'oc_group'), false)
+    const dmSend = ctx.sent.find((record) => record.chatId === 'ou_stranger')
+    assert.ok(dmSend, 'the private reply goes to the sender open_id')
+    const text = 'markdown' in dmSend.input ? dmSend.input.markdown : ''
+    assert.match(text, /group answer/)
+    // Compare literally: building a RegExp from the link trips CodeQL's
+    // hostname heuristic even when every metacharacter is escaped.
+    assert.ok(text.includes(groupAppLink('oc_group', 'feishu')), 'the AppLink is appended')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('owner-dm falls back to the lark AppLink host', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'x' },
+    { config: { groupReplyMode: 'owner-dm', domain: 'lark' } }
+  )
+  try {
+    await ctx.bridge.handleMessage(group('g1'))
+    await settle(ctx.bridge)
+    const text = ctx.sent.length > 0 && 'markdown' in ctx.sent[0].input ? ctx.sent[0].input.markdown : ''
+    assert.match(text, /applink\.larksuite\.com/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('/status answers in place without sending a handoff', async () => {
+  const ctx = setup({ bots: [], chats: [] })
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1', '/status')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 1)
+    const text = textOf(ctx.sent[0]) ?? ''
+    assert.match(text, /Feishu Bridge 状态/)
+    assert.match(text, /Bot：TestBot/)
+    assert.match(text, /已连接/)
+    assert.equal(text.includes('appSecret'), false)
+    const after = ctx.stateFile.read<{ sent?: unknown[] }>()
+    assert.equal(after.sent?.length, undefined)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('/new clears the chat mapping and confirms before the next message', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'ok' },
+    { mappings: { oc_dm_1: { orcaChatId: 'chat-old', updatedAt: 1 } } }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1', '/new')), { allowed: true })
+    await settle(ctx.bridge)
+    assert.equal(await ctx.mappings.get('oc_dm_1'), null)
+    assert.equal(ctx.sent.length, 1)
+    assert.match(textOf(ctx.sent[0]) ?? '', /已重置当前会话映射/)
+    const after = ctx.stateFile.read<{ sent?: unknown[] }>()
+    assert.equal(after.sent?.length, undefined)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('/BotName routes to that bot with its own mapping', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'routed answer' },
+    { config: { routableBots: ['OtherBot'] } }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1', '/OtherBot summarize')), {
+      allowed: true
+    })
+    await settle(ctx.bridge)
+    // The slash prefix is removed from the request the bot sees.
+    const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
+    assert.equal(after.sent[0].bot, 'OtherBot')
+    assert.equal(after.sent[0].body, '[Feishu DM] user-1: summarize\n[ref: m1]')
+    // The routed bot's mapping lives in its own namespace.
+    assert.ok(await ctx.mappings.get('oc_dm_1\u0000OtherBot'))
+    assert.equal(await ctx.mappings.get('oc_dm_1'), null)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('/new can reset a routed bot without touching the primary mapping', async () => {
+  const ctx = setup(
+    { bots: [], chats: [], autoReply: 'ok' },
+    { config: { routableBots: ['OtherBot'] } }
+  )
+  try {
+    await ctx.mappings.set('oc_dm_1', 'chat-primary')
+    await ctx.mappings.set('oc_dm_1\u0000OtherBot', 'chat-routed')
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1', '/OtherBot /new')), {
+      allowed: true
+    })
+    await settle(ctx.bridge)
+    assert.equal(await ctx.mappings.get('oc_dm_1\u0000OtherBot'), null)
+    assert.equal((await ctx.mappings.get('oc_dm_1'))?.orcaChatId, 'chat-primary')
+    assert.equal(ctx.sent.length, 1)
+    assert.match(textOf(ctx.sent[0]) ?? '', /已重置当前会话映射/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a non-routable /Name is ordinary text for the primary bot', async () => {
+  const ctx = setup({ bots: [], chats: [], autoReply: 'ok' }, { config: { routableBots: [] } })
+  try {
+    await ctx.bridge.handleMessage(dm('m1', '/OtherBot summarize'))
+    await settle(ctx.bridge)
+    const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
+    assert.equal(after.sent[0].bot, 'TestBot')
+    assert.equal(after.sent[0].body, '[Feishu DM] user-1: /OtherBot summarize\n[ref: m1]')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('quoted and forwarded references are appended inside the untrusted boundary', async () => {
+  const reference = {
+    text: '<<<REFERENCE_CONTEXT\n- User 1: quoted\nREFERENCE_CONTEXT>>>',
+    itemCount: 1,
+    truncated: false,
+    timedOut: false,
+    failed: false
+  }
+  const references: ReferencePort = { expand: async () => reference }
+  const ctx = setup({ bots: [], chats: [], autoReply: 'ok' }, { references })
+  try {
+    await ctx.bridge.handleMessage({ ...dm('m1'), parentId: 'om_parent' })
+    await settle(ctx.bridge)
+    const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
+    assert.equal(
+      after.sent[0].body,
+      '[Feishu DM] user-1: hello\n\n<<<REFERENCE_CONTEXT\n- User 1: quoted\nREFERENCE_CONTEXT>>>\n[ref: m1]'
+    )
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a record-only turn tells the bot to summarize read-only and ask the owner', async () => {
+  const reference = {
+    text: '<<<REFERENCE_CONTEXT\n- User 1: record\nREFERENCE_CONTEXT>>>',
+    itemCount: 1,
+    truncated: false,
+    timedOut: false,
+    failed: false
+  }
+  const references: ReferencePort = { expand: async () => reference }
+  const ctx = setup({ bots: [], chats: [], autoReply: 'ok' }, { references })
+  try {
+    const mergeMessage: IncomingMessage = {
+      ...dm('m1', ''),
+      content: '',
+      rawContentType: 'merge_forward'
+    }
+    assert.deepEqual(await ctx.bridge.handleMessage(mergeMessage), { allowed: true })
+    await settle(ctx.bridge)
+    const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
+    assert.match(after.sent[0].body, /只做只读摘要/)
+    assert.match(after.sent[0].body, /询问 Owner 下一步/)
+    assert.match(after.sent[0].body, /<<<REFERENCE_CONTEXT/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a group whose sender is not in the strict allowlist is dropped', async () => {
+  const ctx = setup(
+    { bots: [], chats: [] },
+    { config: { groupSenderAllowlist: [] } }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(group('g1')), {
+      allowed: false,
+      reason: 'group_sender_not_allowed'
+    })
+    await settle(ctx.bridge)
+    assert.equal(ctx.sent.length, 0)
+    // The panel offers this sender's open_id for the group sender allowlist.
+    assert.equal(ctx.refused.length, 1)
+    assert.equal(ctx.refused[0].kind, 'group-sender')
+    assert.equal(ctx.refused[0].id, 'ou_stranger')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
