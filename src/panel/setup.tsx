@@ -133,12 +133,13 @@ function QrForm({
       </p>
 
       <div class="inline-controls">
-        <Field label="开放平台" hint="扫码创建到哪个开放平台。">
+        <Field label="开放平台" htmlFor="qr-domain" hint="扫码创建到哪个开放平台。">
           <div class="select-wrap">
             <select
               class="select"
+              id="qr-domain"
               value={qrDomain}
-              disabled={busy || session !== null}
+              disabled={busy || qr.busy || session !== null}
               onChange={(event) =>
                 onQrDomain(event.currentTarget.value === 'lark' ? 'lark' : 'feishu')
               }
@@ -150,7 +151,7 @@ function QrForm({
           </div>
         </Field>
         <div class="inline-action">
-          <button type="button" class="btn btn-primary" disabled={busy} onClick={onStartQr}>
+          <button type="button" class="btn btn-primary" disabled={busy || qr.busy} onClick={onStartQr}>
             {qr.busy ? '正在生成…' : '生成授权链接'}
           </button>
           <StatusPill tone={QR_STATUS_TONE[qr.status]}>{QR_STATUS_LABEL[qr.status]}</StatusPill>
@@ -254,10 +255,11 @@ function ManualForm({
         />
       </Field>
 
-      <Field label="开放平台" hint="所选平台会随配置一起保存。">
+      <Field label="开放平台" htmlFor="manual-domain" hint="所选平台会随配置一起保存。">
         <div class="select-wrap">
           <select
             class="select"
+            id="manual-domain"
             value={draft.domain}
             onChange={(event) =>
               onDraftChange({ domain: event.currentTarget.value === 'lark' ? 'lark' : 'feishu' })

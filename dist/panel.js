@@ -442,31 +442,23 @@
   // src/panel/components.tsx
   function BrandMark() {
     return /* @__PURE__ */ u3("svg", { class: "brand-mark", viewBox: "0 0 24 24", width: "20", height: "20", "aria-hidden": "true", children: [
-      /* @__PURE__ */ u3("rect", { x: "2.5", y: "4", width: "12", height: "9", rx: "2.5", fill: "currentColor", opacity: "0.9" }),
-      /* @__PURE__ */ u3("path", { d: "M5.2 13.2v3.3l3.3-3.3z", fill: "currentColor", opacity: "0.9" }),
       /* @__PURE__ */ u3(
-        "rect",
+        "path",
         {
-          x: "9.5",
-          y: "9.5",
-          width: "12",
-          height: "8.5",
-          rx: "2.5",
-          fill: "none",
-          stroke: "currentColor",
-          "stroke-width": "1.6"
+          d: "M13.6 4.4 C7.7 4.4 4.2 8.9 4.8 14.3 C5.2 17.2 7.1 19.3 9.7 20.1 C7.8 18.2 7.2 15.2 8.0 12.1 C8.9 8.7 11.4 6.5 14.2 5.9 C14.9 5.7 14.8 4.4 13.6 4.4 Z",
+          fill: "currentColor",
+          opacity: "0.52"
         }
       ),
       /* @__PURE__ */ u3(
         "path",
         {
-          d: "M18.2 18.2v2.8l-2.9-2.8z",
-          fill: "none",
-          stroke: "currentColor",
-          "stroke-width": "1.6",
-          "stroke-linejoin": "round"
+          d: "M5.6 15.0 C7.5 18.9 12.2 20.6 16.4 18.6 C18.8 17.4 20.3 14.9 20.3 11.9 C20.3 10.6 19.4 10.0 18.4 10.6 L14.9 12.5 C14.5 12.7 14.4 13.2 14.7 13.6 C15.1 14.2 14.8 15.0 14.1 15.5 C11.7 17.0 8.1 16.8 5.6 15.0 Z",
+          fill: "currentColor",
+          opacity: "0.96"
         }
-      )
+      ),
+      /* @__PURE__ */ u3("circle", { cx: "12.2", cy: "11.6", r: "1.7", fill: "currentColor" })
     ] });
   }
   function Chevron() {
@@ -571,6 +563,14 @@
     onSecondary,
     onCancel
   }) {
+    h2(() => {
+      if (busy) return;
+      const onKeyDown = (event) => {
+        if (event.key === "Escape" && !event.isComposing) onCancel();
+      };
+      window.addEventListener("keydown", onKeyDown);
+      return () => window.removeEventListener("keydown", onKeyDown);
+    }, [busy, onCancel]);
     return /* @__PURE__ */ u3("div", { class: "modal-backdrop", role: "dialog", "aria-modal": "true", "aria-label": String(title), children: /* @__PURE__ */ u3("div", { class: "modal", children: [
       /* @__PURE__ */ u3("h2", { class: "modal-title", children: title }),
       /* @__PURE__ */ u3("div", { class: "modal-body", children }),
@@ -621,6 +621,7 @@
 
   // src/config.ts
   var REPLY_TIMEOUT_MINUTES = { min: 1, max: 60, default: 2 };
+  var MAX_ROUTABLE_BOTS = 20;
   var DEFAULT_CONFIG = {
     appId: "",
     domain: "feishu",
@@ -681,8 +682,21 @@
     const { ownerOpenId, personalPollIntervalSec, personalSelfAtEnabled, personalChats } = value;
     return { ownerOpenId, personalPollIntervalSec, personalSelfAtEnabled, personalChats };
   }
-  function personalDirty(draft, saved) {
-    return JSON.stringify(personalFields(draft)) !== JSON.stringify(personalFields(saved));
+  var PERSONAL_KEYS = [
+    "ownerOpenId",
+    "personalSelfAtEnabled",
+    "personalPollIntervalSec",
+    "personalChats"
+  ];
+  function dirtyPersonalFields(draft, saved) {
+    const patch = personalFields(draft);
+    for (const key of PERSONAL_KEYS) {
+      if (draft[key] === saved[key] || key === "personalChats" && JSON.stringify(draft[key]) === JSON.stringify(saved[key])) delete patch[key];
+    }
+    return patch;
+  }
+  function validPollInterval(seconds) {
+    return Number.isInteger(seconds) && seconds >= 5 && seconds <= 120;
   }
   function draftFromConfig(config) {
     return {
@@ -725,9 +739,12 @@
     return kept ? `${kept}
 ${value}` : value;
   }
-  function draftToInput(draft) {
+  function draftToInput(draft, personal = personalFields(draft)) {
+    if (personal.personalPollIntervalSec !== void 0 && !validPollInterval(personal.personalPollIntervalSec)) {
+      throw new Error("\u8F6E\u8BE2\u95F4\u9694\u8BF7\u586B\u5199 5\u2013120 \u4E4B\u95F4\u7684\u6574\u6570\u3002");
+    }
     return {
-      ...personalFields(draft),
+      ...personal,
       appId: draft.appId.trim(),
       domain: draft.domain,
       botName: draft.botName.trim(),
@@ -749,7 +766,7 @@ ${value}` : value;
     return TEXT_DRAFT_KEYS.filter((key) => !sameList(parseIdLines(draft[key]), saved[key]));
   }
   function countDirtyTextKeys(draft, saved) {
-    return dirtyTextKeys(draft, saved).length + Number(personalDirty(draft, saved));
+    return dirtyTextKeys(draft, saved).length + Number(Object.keys(dirtyPersonalFields(draft, saved)).length > 0);
   }
   function textKeyForRefused(kind) {
     if (kind === "dm") return "dmAllowlist";
@@ -780,7 +797,7 @@ ${value}` : value;
     return draftToInput(merged);
   }
   function buildTextSaveInput(saved, draft) {
-    return { ...draftToInput(draft), appId: saved.appId, domain: saved.domain };
+    return { ...draftToInput(draft, dirtyPersonalFields(draft, saved)), appId: saved.appId, domain: saved.domain };
   }
   function addToList(list, id) {
     const value = id.trim();
@@ -809,7 +826,11 @@ ${value}` : value;
   }
   function mergeConfigIntoDraft(next, draft, previous, pendingDiscreteKeys = /* @__PURE__ */ new Set()) {
     const merged = draftFromConfig(next);
-    if (personalDirty(draft, previous)) Object.assign(merged, personalFields(draft));
+    Object.assign(merged, dirtyPersonalFields(draft, previous));
+    if (next.appId === previous.appId && next.domain === previous.domain) {
+      merged.appId = draft.appId;
+      merged.domain = draft.domain;
+    }
     for (const key of TEXT_DRAFT_KEYS) {
       if (!sameList(parseIdLines(draft[key]), previous[key])) merged[key] = draft[key];
     }
@@ -903,6 +924,7 @@ ${value}` : value;
       case "cancel-requested":
         return { ...state, busy: true };
       case "update":
+        if (action.event.sessionId !== state.session?.sessionId) return state;
         switch (action.event.status) {
           case "success":
             return { status: "success", session: null, error: null, busy: false };
@@ -1072,11 +1094,12 @@ ${value}` : value;
           description: "\u6BCF\u6761 Feishu \u6D88\u606F\u4F1A\u4F5C\u4E3A handoff \u53D1\u5230\u8FD9\u4E2A Bot \u7684\u4E00\u4E2A\u804A\u5929\uFF0C\u5E76\u8BFB\u53D6\u8BE5\u804A\u5929\u7684\u5B8C\u6574\u56DE\u590D\u3002",
           actions: /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-sm", disabled: busy || botsLoading, onClick: onRefreshBots, children: botsLoading ? "\u5237\u65B0\u4E2D\u2026" : "\u5237\u65B0 Bot \u5217\u8868" }),
           children: [
-            /* @__PURE__ */ u3(Field, { label: "\u76EE\u6807 Bot", hint: botsError ? `\u8BFB\u53D6\u5931\u8D25\uFF1A${botsError}` : "\u5217\u8868\u4E2D\u5E26\u300C\uFF08\u5DF2\u6682\u505C\uFF09\u300D\u7684 Bot \u4ECD\u53EF\u4FDD\u5B58\uFF0C\u4F46\u6682\u505C\u65F6\u4E0D\u4F1A\u56DE\u590D\u3002", children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+            /* @__PURE__ */ u3(Field, { label: "\u76EE\u6807 Bot", htmlFor: "target-bot", hint: botsError ? `\u8BFB\u53D6\u5931\u8D25\uFF1A${botsError}` : "\u5217\u8868\u4E2D\u5E26\u300C\uFF08\u5DF2\u6682\u505C\uFF09\u300D\u7684 Bot \u4ECD\u53EF\u4FDD\u5B58\uFF0C\u4F46\u6682\u505C\u65F6\u4E0D\u4F1A\u56DE\u590D\u3002", children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
               /* @__PURE__ */ u3(
                 "select",
                 {
                   class: "select",
+                  id: "target-bot",
                   value: draft.botName,
                   disabled: busy,
                   onChange: (event) => onAutoSave({ botName: event.currentTarget.value }),
@@ -1154,7 +1177,7 @@ ${value}` : value;
                   {
                     type: "checkbox",
                     checked,
-                    disabled: busy,
+                    disabled: busy || !checked && draft.routableBots.length >= MAX_ROUTABLE_BOTS,
                     onChange: (event) => {
                       const next = event.currentTarget.checked ? [...draft.routableBots, bot.name] : draft.routableBots.filter(
                         (name) => name.toLowerCase() !== bot.name.toLowerCase()
@@ -1172,6 +1195,11 @@ ${value}` : value;
                 /* @__PURE__ */ u3("span", { class: "field-hint", children: bot.agent || "Orca Bot" })
               ] }, bot.id || bot.name);
             }) }),
+            draft.routableBots.length >= MAX_ROUTABLE_BOTS && /* @__PURE__ */ u3("p", { class: "field-hint", children: [
+              "\u6700\u591A\u52FE\u9009 ",
+              MAX_ROUTABLE_BOTS,
+              " \u4E2A Bot\uFF0C\u8BF7\u5148\u53D6\u6D88\u4E00\u9879\u518D\u6DFB\u52A0\u3002"
+            ] }),
             draft.routableBots.length > 0 ? /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u5185\u7F6E\u547D\u4EE4\uFF1A/new \u91CD\u7F6E\u5F53\u524D\u4F1A\u8BDD\u6620\u5C04\uFF0C/status \u67E5\u770B\u7ED1\u5B9A\u72B6\u6001\u3002Bot \u540D\u79F0\u6309\u5927\u5C0F\u5199\u4E0D\u654F\u611F\u7CBE\u786E\u5339\u914D\u3002" }) : null
           ]
         }
@@ -1218,12 +1246,14 @@ ${value}` : value;
               Field,
               {
                 label: "DM \u5141\u8BB8\u7684 open_id",
+                htmlFor: "dm-allowlist",
                 hint: "\u6BCF\u884C\u4E00\u4E2A\uFF1B\u652F\u6301 # \u6CE8\u91CA\u3002\u626B\u7801\u6388\u6743\u4F1A\u81EA\u52A8\u52A0\u5165\u626B\u7801\u4EBA\u7684 open_id\u3002",
                 children: /* @__PURE__ */ u3(
                   "textarea",
                   {
                     class: "textarea",
                     rows: 4,
+                    id: "dm-allowlist",
                     value: draft.dmAllowlist,
                     placeholder: "ou_owner_example",
                     onInput: (event) => onDraftChange({ dmAllowlist: event.currentTarget.value })
@@ -1241,11 +1271,12 @@ ${value}` : value;
                 hint: "\u5173\u95ED\u540E\u7FA4\u6D88\u606F\u4E00\u5F8B\u62D2\u7EDD\uFF1B\u5F00\u542F\u540E\u4ECD\u8981\u6C42 chat_id \u5728\u767D\u540D\u5355\u5185\u4E14\u6D88\u606F\u76F4\u63A5 @\u673A\u5668\u4EBA\u3002"
               }
             ),
-            /* @__PURE__ */ u3(Field, { label: "\u7FA4 chat_id \u767D\u540D\u5355", hint: "\u6BCF\u884C\u4E00\u4E2A\uFF1B\u5173\u95ED\u7FA4\u804A\u65F6\u4E0D\u53EF\u7F16\u8F91\u3002", children: /* @__PURE__ */ u3(
+            /* @__PURE__ */ u3(Field, { label: "\u7FA4 chat_id \u767D\u540D\u5355", htmlFor: "group-allowlist", hint: "\u6BCF\u884C\u4E00\u4E2A\uFF1B\u5173\u95ED\u7FA4\u804A\u65F6\u4E0D\u53EF\u7F16\u8F91\u3002", children: /* @__PURE__ */ u3(
               "textarea",
               {
                 class: "textarea",
                 rows: 4,
+                id: "group-allowlist",
                 value: draft.groupAllowlist,
                 placeholder: "oc_group_example",
                 disabled: !draft.groupsEnabled,
@@ -1256,12 +1287,14 @@ ${value}` : value;
               Field,
               {
                 label: "\u7FA4\u5185\u53D1\u9001\u8005 open_id \u767D\u540D\u5355\uFF08\u5FC5\u586B\uFF09",
+                htmlFor: "group-senders",
                 hint: "\u4E25\u683C\u6A21\u5F0F\uFF1A\u7559\u7A7A\u8868\u793A\u7FA4\u5185\u6CA1\u6709\u4EBA\u53EF\u4EE5\u9A71\u52A8 Bot\u3002\u53EA\u6709\u8FD9\u91CC\u7684 open_id \u80FD\u5728\u5DF2\u5141\u8BB8\u7684\u7FA4\u91CC @ \u673A\u5668\u4EBA\u3002\u626B\u7801\u6388\u6743\u4F1A\u81EA\u52A8\u52A0\u5165\u626B\u7801\u4EBA\u7684 open_id\u3002",
                 children: /* @__PURE__ */ u3(
                   "textarea",
                   {
                     class: "textarea",
                     rows: 4,
+                    id: "group-senders",
                     value: draft.groupSenderAllowlist,
                     placeholder: "ou_owner_example",
                     disabled: !draft.groupsEnabled,
@@ -1274,12 +1307,14 @@ ${value}` : value;
               Field,
               {
                 label: "\u7FA4\u89E6\u53D1\u540E\u7684\u56DE\u590D\u4F4D\u7F6E",
+                htmlFor: "group-reply",
                 hint: "\u300C\u79C1\u804A\u89E6\u53D1\u8005\u300D\u4E0B\uFF0C\u7FA4\u5185\u4E0D\u52A0\u8868\u60C5\u3001\u4E0D\u53D1\u8FDB\u5EA6\u5361\u3001\u4E0D\u56DE\u590D\uFF1B\u5904\u7406\u8FC7\u7A0B\u3001\u7ED3\u679C\u3001\u5931\u8D25\u548C\u8D85\u65F6\u90FD\u79C1\u804A\u53D1\u7ED9\u89E6\u53D1\u8005\uFF0C\u5E76\u9644\u4E00\u952E\u56DE\u5230\u539F\u7FA4\u7684 AppLink\u3002",
                 children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
                   /* @__PURE__ */ u3(
                     "select",
                     {
                       class: "select",
+                      id: "group-reply",
                       value: draft.groupReplyMode,
                       disabled: !draft.groupsEnabled || busy,
                       onChange: (event) => onAutoSave({
@@ -1415,6 +1450,7 @@ ${value}` : value;
   }
   function PersonalTab({ draft, status, onDraftChange }) {
     const rules = draft.personalChats;
+    const validInterval = validPollInterval(draft.personalPollIntervalSec);
     const setRules = (personalChats) => onDraftChange({ personalChats });
     const update = (i3, patch) => setRules(rules.map((rule, j3) => i3 === j3 ? { ...rule, ...patch } : rule));
     const state = status?.pollerState ?? "off";
@@ -1452,18 +1488,22 @@ ${value}` : value;
                 onInput: (e3) => onDraftChange({ ownerOpenId: e3.currentTarget.value })
               }
             ) }),
-            /* @__PURE__ */ u3(Field, { label: "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09", htmlFor: "personal-interval", hint: "5\u2013120 \u79D2\uFF1B\u7A7A\u95F2\u65F6\u964D\u4F4E\u8F6E\u8BE2\u9891\u7387\u3002", children: /* @__PURE__ */ u3(
-              "input",
-              {
-                id: "personal-interval",
-                class: "input",
-                type: "number",
-                min: "5",
-                max: "120",
-                value: draft.personalPollIntervalSec,
-                onInput: (e3) => onDraftChange({ personalPollIntervalSec: Number(e3.currentTarget.value) })
-              }
-            ) })
+            /* @__PURE__ */ u3(Field, { label: "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09", htmlFor: "personal-interval", hint: "5\u2013120 \u79D2\uFF1B\u7A7A\u95F2\u65F6\u964D\u4F4E\u8F6E\u8BE2\u9891\u7387\u3002", children: [
+              /* @__PURE__ */ u3(
+                "input",
+                {
+                  id: "personal-interval",
+                  class: "input",
+                  type: "number",
+                  min: "5",
+                  max: "120",
+                  value: Number.isNaN(draft.personalPollIntervalSec) ? "" : draft.personalPollIntervalSec,
+                  "aria-invalid": !validInterval,
+                  onInput: (e3) => onDraftChange({ personalPollIntervalSec: e3.currentTarget.valueAsNumber })
+                }
+              ),
+              !validInterval && /* @__PURE__ */ u3(Alert, { children: "\u8F6E\u8BE2\u95F4\u9694\u8BF7\u586B\u5199 5\u2013120 \u4E4B\u95F4\u7684\u6574\u6570\u3002" })
+            ] })
           ]
         }
       ),
@@ -1548,9 +1588,10 @@ ${value}` : value;
                   }
                 )
               ] }),
-              rule.chatType === "p2p" && /* @__PURE__ */ u3(Field, { label: "\u79C1\u804A\u524D\u7F00\uFF08\u53EF\u9009\uFF09", hint: "\u672B\u5C3E\u7A7A\u683C\u4F1A\u4FDD\u7559\u3002", children: /* @__PURE__ */ u3(
+              rule.chatType === "p2p" && /* @__PURE__ */ u3(Field, { label: "\u79C1\u804A\u524D\u7F00\uFF08\u53EF\u9009\uFF09", htmlFor: `personal-prefix-${i3}`, hint: "\u672B\u5C3E\u7A7A\u683C\u4F1A\u4FDD\u7559\u3002", children: /* @__PURE__ */ u3(
                 "input",
                 {
+                  id: `personal-prefix-${i3}`,
                   class: "input",
                   "aria-label": "\u79C1\u804A\u524D\u7F00",
                   placeholder: "/orca ",
@@ -1648,13 +1689,14 @@ ${value}` : value;
     return /* @__PURE__ */ u3("div", { class: "stack-sm", children: [
       /* @__PURE__ */ u3("p", { class: "body-text", children: "\u626B\u7801\u540E\u4F1A\u5728\u4F60\u7684\u98DE\u4E66\u79DF\u6237\u91CC\u521B\u5EFA\u4E00\u4E2A\u5E94\u7528\uFF0C\u5E76\u5C1D\u8BD5\u9884\u586B\u6240\u9700\u6743\u9650\u4E0E\u4E8B\u4EF6\u3002App Secret \u53EA\u5199\u5165\u7CFB\u7EDF\u5BC6\u94A5\u5E93\uFF0C\u626B\u7801\u4EBA\u7684 open_id \u4F1A\u81EA\u52A8\u52A0\u5165 DM \u767D\u540D\u5355\u3002" }),
       /* @__PURE__ */ u3("div", { class: "inline-controls", children: [
-        /* @__PURE__ */ u3(Field, { label: "\u5F00\u653E\u5E73\u53F0", hint: "\u626B\u7801\u521B\u5EFA\u5230\u54EA\u4E2A\u5F00\u653E\u5E73\u53F0\u3002", children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+        /* @__PURE__ */ u3(Field, { label: "\u5F00\u653E\u5E73\u53F0", htmlFor: "qr-domain", hint: "\u626B\u7801\u521B\u5EFA\u5230\u54EA\u4E2A\u5F00\u653E\u5E73\u53F0\u3002", children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
           /* @__PURE__ */ u3(
             "select",
             {
               class: "select",
+              id: "qr-domain",
               value: qrDomain,
-              disabled: busy || session !== null,
+              disabled: busy || qr.busy || session !== null,
               onChange: (event) => onQrDomain(event.currentTarget.value === "lark" ? "lark" : "feishu"),
               children: [
                 /* @__PURE__ */ u3("option", { value: "feishu", children: DOMAIN_LABEL.feishu }),
@@ -1665,7 +1707,7 @@ ${value}` : value;
           /* @__PURE__ */ u3(Chevron, {})
         ] }) }),
         /* @__PURE__ */ u3("div", { class: "inline-action", children: [
-          /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-primary", disabled: busy, onClick: onStartQr, children: qr.busy ? "\u6B63\u5728\u751F\u6210\u2026" : "\u751F\u6210\u6388\u6743\u94FE\u63A5" }),
+          /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-primary", disabled: busy || qr.busy, onClick: onStartQr, children: qr.busy ? "\u6B63\u5728\u751F\u6210\u2026" : "\u751F\u6210\u6388\u6743\u94FE\u63A5" }),
           /* @__PURE__ */ u3(StatusPill, { tone: QR_STATUS_TONE[qr.status], children: QR_STATUS_LABEL[qr.status] })
         ] })
       ] }),
@@ -1760,11 +1802,12 @@ ${value}` : value;
           )
         }
       ),
-      /* @__PURE__ */ u3(Field, { label: "\u5F00\u653E\u5E73\u53F0", hint: "\u6240\u9009\u5E73\u53F0\u4F1A\u968F\u914D\u7F6E\u4E00\u8D77\u4FDD\u5B58\u3002", children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+      /* @__PURE__ */ u3(Field, { label: "\u5F00\u653E\u5E73\u53F0", htmlFor: "manual-domain", hint: "\u6240\u9009\u5E73\u53F0\u4F1A\u968F\u914D\u7F6E\u4E00\u8D77\u4FDD\u5B58\u3002", children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
         /* @__PURE__ */ u3(
           "select",
           {
             class: "select",
+            id: "manual-domain",
             value: draft.domain,
             onChange: (event) => onDraftChange({ domain: event.currentTarget.value === "lark" ? "lark" : "feishu" }),
             children: [
@@ -1834,7 +1877,12 @@ ${value}` : value;
     const [status, setStatus] = d2(null);
     const [draft, setDraft] = d2(() => draftFromConfig(EMPTY_CONFIG));
     const [qrDomain, setQrDomain] = d2("feishu");
-    const [qr, dispatchQr] = y2(qrReducer, INITIAL_QR_STATE);
+    const [qr, setQr] = d2(INITIAL_QR_STATE);
+    const qrRef = A2(qr);
+    const dispatchQr = q2((action) => {
+      qrRef.current = qrReducer(qrRef.current, action);
+      setQr(qrRef.current);
+    }, []);
     const [setupTab, setSetupTab] = d2("qr");
     const [secretInput, setSecretInput] = d2("");
     const [setupError, setSetupError] = d2(null);
@@ -1851,8 +1899,6 @@ ${value}` : value;
     const [pendingLeave, setPendingLeave] = d2(null);
     const [toast, setToast] = d2(null);
     const toastTimer = A2(null);
-    const qrRef = A2(qr);
-    qrRef.current = qr;
     const configRef = A2(config);
     const draftRef = A2(draft);
     const saveChain = A2(Promise.resolve());
@@ -1952,6 +1998,7 @@ ${value}` : value;
         frame2.plugin.on("status.changed", (next) => setStatus(next)),
         frame2.plugin.on("config.changed", (next) => mergeFromServer(next)),
         frame2.plugin.on("qr.update", (event) => {
+          if (event.sessionId !== qrRef.current.session?.sessionId) return;
           dispatchQr({ type: "update", event });
           if (event.status !== "success") return;
           setAuthMethod("\u4E00\u952E\u6388\u6743");
@@ -1975,7 +2022,7 @@ ${value}` : value;
       return () => {
         for (const subscription of subscriptions) subscription.dispose();
       };
-    }, [mergeFromServer, showToast]);
+    }, [dispatchQr, mergeFromServer, showToast]);
     h2(() => {
       return () => {
         const session = qrRef.current.session;
@@ -2031,7 +2078,11 @@ ${value}` : value;
             releasePending(options.pendingKeys ?? []);
           };
           try {
-            const saved = await request("config.save", typeof input === "function" ? input() : input);
+            const payload = typeof input === "function" ? input() : input;
+            for (const key of PERSONAL_KEYS) {
+              if (payload[key] === configRef.current[key]) delete payload[key];
+            }
+            const saved = await request("config.save", payload);
             release();
             if (!saved.ok) {
               const message = saved.error ?? "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\u3002";
@@ -2077,20 +2128,17 @@ ${value}` : value;
       savingTextRef.current = true;
       setSavingText(true);
       setSettingsError(null);
-      const text = {
-        ...personalFields(draftRef.current),
-        dmAllowlist: draftRef.current.dmAllowlist,
-        groupAllowlist: draftRef.current.groupAllowlist,
-        groupSenderAllowlist: draftRef.current.groupSenderAllowlist
-      };
+      const clicked = draftRef.current;
+      const saved = configRef.current;
+      const patch = dirtyPersonalFields(clicked, saved);
+      for (const key of dirtyTextKeys(clicked, saved)) patch[key] = clicked[key];
       return enqueueSave(
-        () => buildTextSaveInput(configRef.current, { ...draftFromConfig(configRef.current), ...text }),
+        () => buildTextSaveInput(configRef.current, { ...draftFromConfig(configRef.current), ...patch }),
         {
           successToast: "\u5DF2\u4FDD\u5B58",
           onSuccess: () => {
-            if (JSON.stringify(personalFields(draftRef.current)) === JSON.stringify(personalFields(text))) {
-              commitDraft({ ...draftRef.current, ...personalFields(configRef.current) });
-            }
+            const newer = dirtyPersonalFields(draftRef.current, clicked);
+            commitDraft({ ...draftRef.current, ...personalFields(configRef.current), ...newer });
           },
           onFailure: (message) => setSettingsError(message)
         }
@@ -2124,6 +2172,7 @@ ${value}` : value;
       [commitDraft, enqueueSave, showToast]
     );
     const startQr = q2(async () => {
+      if (qrRef.current.busy) return;
       dispatchQr({ type: "start" });
       setSetupError(null);
       try {
@@ -2144,7 +2193,7 @@ ${value}` : value;
       } catch (error) {
         dispatchQr({ type: "failed", error: describeError(error) });
       }
-    }, [qrDomain]);
+    }, [dispatchQr, qrDomain]);
     const cancelQr = q2(async () => {
       const session = qrRef.current.session;
       if (!session) return;
@@ -2154,7 +2203,7 @@ ${value}` : value;
       } catch (error) {
         dispatchQr({ type: "failed", error: describeError(error) });
       }
-    }, []);
+    }, [dispatchQr]);
     const openAuthUrl = q2(
       (url) => {
         void (async () => {
@@ -2222,7 +2271,7 @@ ${value}` : value;
       setSetupError(null);
       try {
         const saved = await request("config.save", {
-          ...draftToInput(draftRef.current),
+          ...draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current)),
           skipReconnect: true
         });
         if (!saved.ok) {
@@ -2246,7 +2295,7 @@ ${value}` : value;
       try {
         return await runExclusive(async () => {
           const saved = await request("config.save", {
-            ...draftToInput(draftRef.current),
+            ...draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current)),
             skipReconnect: true
           });
           if (!saved.ok) {

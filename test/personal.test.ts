@@ -153,6 +153,10 @@ test('轮询并发最多两路，只取白名单内最近 24 小时的 20 个活
     ownerId: owner, personal: true, status: 'active', rootMessageId: 'om_' + i,
     threadId: 'omt_' + i, orcaChatId: 'chat-' + i, botName: 'Bot', replyAs: 'user'
   })
+  const [latest] = await threads.all()
+  for (let i = 0; i < 20; i++) await threads.save({
+    ...latest, rootMessageId: 'private_' + i, threadId: 'private_thread_' + i, replyAs: 'owner-dm', lastActiveAt: now
+  })
   let current = 0
   let max = 0
   const accepted: string[] = []
@@ -235,4 +239,75 @@ test('轮询首次 seed 压制同分钟历史消息，并跳过 owner-dm 及无 
   await poller.poll()
   assert.deepEqual(polledThreads, [undefined, undefined])
   assert.deepEqual(accepted, ['om_fresh'])
+})
+
+test('首次列表或 seed 失败不会推进游标，重试仍从首次列表开始', async () => {
+  for (const failAt of ['list', 'seed']) {
+    const storage = memoryStorage()
+    const starts: number[] = []
+    const now = Date.now()
+    const poller = new UserPollSource({
+      config, storage, now: () => now, threads: new MappingStore(storage).threads,
+      botOpenId: () => undefined, status() {}, accept: async () => assert.fail(),
+      cli: { async list(_, since) {
+        starts.push(since)
+        if (failAt === 'list' && starts.length === 1) throw new Error('list')
+        return []
+      } },
+      async seed() { if (failAt === 'seed' && starts.length === 1) throw new Error('seed') }
+    })
+    await poller.poll()
+    assert.equal(await storage.get('personalCursors'), null)
+    await poller.poll()
+    assert.deepEqual(starts, [now - 120_000, now - 120_000])
+    assert.ok(await storage.get('personalCursors'))
+  }
+})
+
+test('重复 start 只启动一次，列表和 seed 期间 stop 均不写游标', async () => {
+  for (const stage of ['list', 'seed']) {
+    const storage = memoryStorage()
+    let lists = 0
+    let seeds = 0
+    const poller = new UserPollSource({
+      config, storage, threads: new MappingStore(storage).threads, botOpenId: () => undefined,
+      status: () => assert.fail(), accept: async () => assert.fail(),
+      cli: { async list() { lists++; if (stage === 'list') poller.stop(); return [] } },
+      async seed() { seeds++; poller.stop() }
+    })
+    poller.start()
+    poller.start()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(lists, 1)
+    assert.equal(seeds, stage === 'list' ? 0 : 1)
+    assert.equal(await storage.get('personalCursors'), null)
+  }
+})
+
+test('首次只 seed 边界之前和同分钟已有 ID，保留精确时间晚于启动的消息', async () => {
+  const storage = memoryStorage()
+  const now = new Date(2026, 11, 15, 14, 42, 30).getTime()
+  const cli = new LarkCli(async () => ({
+    messages: [now - 1, now, now + 1, '2026-12-15 14:42', '2026-12-15 14:43', '', '   ']
+      .map((create_time, index) => ({ message_id: String(index), msg_type: 'text', create_time }))
+  }))
+  const ids: string[] = []
+  const poller = new UserPollSource({
+    config, storage, now: () => now, threads: new MappingStore(storage).threads, cli,
+    botOpenId: () => undefined, status() {}, accept: async () => assert.fail(),
+    async seed(values) { ids.push(...values) }
+  })
+  await poller.poll()
+  assert.deepEqual(ids, ['0', '1', '3'])
+  assert.equal((await cli.list(rule, 0)).length, 5)
+})
+
+test('mget 保留合并转发的子项和时间，普通单条引用排除无关行', async () => {
+  const parent = { message_id: 'root', msg_type: 'merge_forward', create_time: 123 }
+  const child = { message_id: 'child', msg_type: 'text', upper_message_id: 'root', create_time: 124, content: 'hello' }
+  const cli = new LarkCli(async () => ({ messages: [parent, child] }))
+  const items = await cli.fetchRawMessage('root')
+  assert.deepEqual(items.map(m => [m.message_id, m.upper_message_id, m.create_time]),
+    [['root', undefined, 123], ['child', 'root', 124]])
+  assert.deepEqual((await cli.fetchRawMessage('child')).map(m => m.message_id), ['child'])
 })

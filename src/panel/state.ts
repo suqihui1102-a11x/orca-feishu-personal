@@ -96,8 +96,21 @@ export function personalFields(value: PersonalConfig): PersonalConfig {
   return { ownerOpenId, personalPollIntervalSec, personalSelfAtEnabled, personalChats }
 }
 
-function personalDirty(draft: DraftConfig, saved: ConfigView) {
-  return JSON.stringify(personalFields(draft)) !== JSON.stringify(personalFields(saved))
+export const PERSONAL_KEYS = [
+  'ownerOpenId', 'personalSelfAtEnabled', 'personalPollIntervalSec', 'personalChats'
+] as const
+
+export function dirtyPersonalFields(draft: PersonalConfig, saved: PersonalConfig): Partial<PersonalConfig> {
+  const patch: Partial<PersonalConfig> = personalFields(draft)
+  for (const key of PERSONAL_KEYS) {
+    if (draft[key] === saved[key] || (key === 'personalChats' &&
+        JSON.stringify(draft[key]) === JSON.stringify(saved[key]))) delete patch[key]
+  }
+  return patch
+}
+
+export function validPollInterval(seconds: number): boolean {
+  return Number.isInteger(seconds) && seconds >= 5 && seconds <= 120
 }
 
 export function draftFromConfig(config: ConfigView): DraftConfig {
@@ -151,9 +164,12 @@ export function appendAllowedId(text: string, id: string): string {
 }
 
 /** The draft from the settings view, in the shape `config.save` takes. */
-export function draftToInput(draft: DraftConfig): ConfigInput {
+export function draftToInput(draft: DraftConfig, personal: Partial<PersonalConfig> = personalFields(draft)): ConfigInput {
+  if (personal.personalPollIntervalSec !== undefined && !validPollInterval(personal.personalPollIntervalSec)) {
+    throw new Error('轮询间隔请填写 5–120 之间的整数。')
+  }
   return {
-    ...personalFields(draft),
+    ...personal,
     appId: draft.appId.trim(),
     domain: draft.domain,
     botName: draft.botName.trim(),
@@ -172,7 +188,7 @@ export function draftToInput(draft: DraftConfig): ConfigInput {
 /** True when saving the draft would change what the worker stores. */
 export function isConfigDirty(draft: DraftConfig, saved: ConfigView): boolean {
   return (
-    personalDirty(draft, saved) ||
+    Object.keys(dirtyPersonalFields(draft, saved)).length > 0 ||
     draft.appId.trim() !== saved.appId.trim() ||
     draft.domain !== saved.domain ||
     draft.botName.trim() !== saved.botName.trim() ||
@@ -198,11 +214,7 @@ export function dirtyTextKeys(draft: DraftConfig, saved: ConfigView): TextDraftK
 }
 
 export function countDirtyTextKeys(draft: DraftConfig, saved: ConfigView): number {
-  return dirtyTextKeys(draft, saved).length + Number(personalDirty(draft, saved))
-}
-
-export function isTextDraftDirty(draft: DraftConfig, saved: ConfigView): boolean {
-  return countDirtyTextKeys(draft, saved) > 0
+  return dirtyTextKeys(draft, saved).length + Number(Object.keys(dirtyPersonalFields(draft, saved)).length > 0)
 }
 
 export type DraftRefusedKind = LastRefused['kind']
@@ -251,7 +263,7 @@ export function buildDiscreteSaveInput(
 
 /** The explicit "save whitelist" request: everything the user sees, parsed. */
 export function buildTextSaveInput(saved: ConfigView, draft: DraftConfig): ConfigInput {
-  return { ...draftToInput(draft), appId: saved.appId, domain: saved.domain }
+  return { ...draftToInput(draft, dirtyPersonalFields(draft, saved)), appId: saved.appId, domain: saved.domain }
 }
 
 function addToList(list: readonly string[], id: string): string[] {
@@ -307,7 +319,12 @@ export function mergeConfigIntoDraft(
   pendingDiscreteKeys: ReadonlySet<DiscreteDraftKey> = new Set()
 ): DraftConfig {
   const merged = draftFromConfig(next)
-  if (personalDirty(draft, previous)) Object.assign(merged, personalFields(draft))
+  Object.assign(merged, dirtyPersonalFields(draft, previous))
+  // 密钥状态广播不能清空手动接入时尚未保存的应用信息。
+  if (next.appId === previous.appId && next.domain === previous.domain) {
+    merged.appId = draft.appId
+    merged.domain = draft.domain
+  }
   for (const key of TEXT_DRAFT_KEYS) {
     if (!sameList(parseIdLines(draft[key]), previous[key])) merged[key] = draft[key]
   }
@@ -444,6 +461,7 @@ export function qrReducer(state: QrState, action: QrAction): QrState {
     case 'cancel-requested':
       return { ...state, busy: true }
     case 'update':
+      if (action.event.sessionId !== state.session?.sessionId) return state
       switch (action.event.status) {
         case 'success':
           return { status: 'success', session: null, error: null, busy: false }

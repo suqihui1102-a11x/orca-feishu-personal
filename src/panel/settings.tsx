@@ -1,7 +1,7 @@
 /** @jsxImportSource preact */
 import { useState } from 'preact/hooks'
 import type { JSX } from 'preact'
-import { REPLY_TIMEOUT_MINUTES, type PersonalChatRule } from '../config'
+import { MAX_ROUTABLE_BOTS, REPLY_TIMEOUT_MINUTES, type PersonalChatRule } from '../config'
 import type { BotView, ConfigView, LastRefused, StatusView } from '../protocol'
 import { Alert, Card, Chevron, EmptyState, Field, StatusPill, Switch } from './components'
 import {
@@ -9,6 +9,7 @@ import {
   CONNECTION_TONE,
   DOMAIN_LABEL,
   parseIdLines,
+  validPollInterval,
   type DraftConfig
 } from './state'
 
@@ -194,10 +195,11 @@ function ConnectionTab({
           </button>
         }
       >
-        <Field label="目标 Bot" hint={botsError ? `读取失败：${botsError}` : '列表中带「（已暂停）」的 Bot 仍可保存，但暂停时不会回复。'}>
+        <Field label="目标 Bot" htmlFor="target-bot" hint={botsError ? `读取失败：${botsError}` : '列表中带「（已暂停）」的 Bot 仍可保存，但暂停时不会回复。'}>
           <div class="select-wrap">
             <select
               class="select"
+              id="target-bot"
               value={draft.botName}
               disabled={busy}
               onChange={(event) => onAutoSave({ botName: event.currentTarget.value })}
@@ -268,7 +270,7 @@ function ConnectionTab({
                   <input
                     type="checkbox"
                     checked={checked}
-                    disabled={busy}
+                    disabled={busy || (!checked && draft.routableBots.length >= MAX_ROUTABLE_BOTS)}
                     onChange={(event) => {
                       const next = event.currentTarget.checked
                         ? [...draft.routableBots, bot.name]
@@ -290,6 +292,9 @@ function ConnectionTab({
               )
             })}
           </div>
+        )}
+        {draft.routableBots.length >= MAX_ROUTABLE_BOTS && (
+          <p class="field-hint">最多勾选 {MAX_ROUTABLE_BOTS} 个 Bot，请先取消一项再添加。</p>
         )}
         {draft.routableBots.length > 0 ? (
           <p class="field-hint">
@@ -352,12 +357,13 @@ function AccessTab(props: SettingsProps): JSX.Element {
         description="默认拒绝。DM 仅限白名单 open_id；群聊必须同时命中群 chat_id 白名单和群内发送者 open_id 白名单，单靠群白名单不会授权整群。"
       >
         <Field
-          label="DM 允许的 open_id"
+          label="DM 允许的 open_id" htmlFor="dm-allowlist"
           hint="每行一个；支持 # 注释。扫码授权会自动加入扫码人的 open_id。"
         >
           <textarea
             class="textarea"
             rows={4}
+            id="dm-allowlist"
             value={draft.dmAllowlist}
             placeholder="ou_owner_example"
             onInput={(event) => onDraftChange({ dmAllowlist: event.currentTarget.value })}
@@ -373,10 +379,11 @@ function AccessTab(props: SettingsProps): JSX.Element {
           hint="关闭后群消息一律拒绝；开启后仍要求 chat_id 在白名单内且消息直接 @机器人。"
         />
 
-        <Field label="群 chat_id 白名单" hint="每行一个；关闭群聊时不可编辑。">
+        <Field label="群 chat_id 白名单" htmlFor="group-allowlist" hint="每行一个；关闭群聊时不可编辑。">
           <textarea
             class="textarea"
             rows={4}
+            id="group-allowlist"
             value={draft.groupAllowlist}
             placeholder="oc_group_example"
             disabled={!draft.groupsEnabled}
@@ -385,12 +392,13 @@ function AccessTab(props: SettingsProps): JSX.Element {
         </Field>
 
         <Field
-          label="群内发送者 open_id 白名单（必填）"
+          label="群内发送者 open_id 白名单（必填）" htmlFor="group-senders"
           hint="严格模式：留空表示群内没有人可以驱动 Bot。只有这里的 open_id 能在已允许的群里 @ 机器人。扫码授权会自动加入扫码人的 open_id。"
         >
           <textarea
             class="textarea"
             rows={4}
+            id="group-senders"
             value={draft.groupSenderAllowlist}
             placeholder="ou_owner_example"
             disabled={!draft.groupsEnabled}
@@ -401,12 +409,13 @@ function AccessTab(props: SettingsProps): JSX.Element {
         </Field>
 
         <Field
-          label="群触发后的回复位置"
+          label="群触发后的回复位置" htmlFor="group-reply"
           hint="「私聊触发者」下，群内不加表情、不发进度卡、不回复；处理过程、结果、失败和超时都私聊发给触发者，并附一键回到原群的 AppLink。"
         >
           <div class="select-wrap">
             <select
               class="select"
+              id="group-reply"
               value={draft.groupReplyMode}
               disabled={!draft.groupsEnabled || busy}
               onChange={(event) =>
@@ -543,6 +552,7 @@ function AppTab(props: SettingsProps): JSX.Element {
 
 function PersonalTab({ draft, status, onDraftChange }: SettingsProps): JSX.Element {
   const rules = draft.personalChats
+  const validInterval = validPollInterval(draft.personalPollIntervalSec)
   const setRules = (personalChats: PersonalChatRule[]) => onDraftChange({ personalChats })
   const update = (i: number, patch: Partial<PersonalChatRule>) =>
     setRules(rules.map((rule, j) => i === j ? { ...rule, ...patch } : rule))
@@ -563,8 +573,10 @@ function PersonalTab({ draft, status, onDraftChange }: SettingsProps): JSX.Eleme
         </Field>
         <Field label="轮询间隔（秒）" htmlFor="personal-interval" hint="5–120 秒；空闲时降低轮询频率。">
           <input id="personal-interval" class="input" type="number" min="5" max="120"
-            value={draft.personalPollIntervalSec}
-            onInput={e => onDraftChange({ personalPollIntervalSec: Number(e.currentTarget.value) })} />
+            value={Number.isNaN(draft.personalPollIntervalSec) ? '' : draft.personalPollIntervalSec}
+            aria-invalid={!validInterval}
+            onInput={e => onDraftChange({ personalPollIntervalSec: e.currentTarget.valueAsNumber })} />
+          {!validInterval && <Alert>轮询间隔请填写 5–120 之间的整数。</Alert>}
         </Field>
       </Card>
       <Card title="会话白名单" description="每个 chat_id 一条规则。本人话题需要 im:message.send_as_user。"
@@ -599,8 +611,8 @@ function PersonalTab({ draft, status, onDraftChange }: SettingsProps): JSX.Eleme
                 <option value="explicit">每次需 @</option>
               </select>
             </div>
-            {rule.chatType === 'p2p' && <Field label="私聊前缀（可选）" hint="末尾空格会保留。">
-              <input class="input" aria-label="私聊前缀" placeholder="/orca " value={rule.p2pPrefix ?? ''}
+            {rule.chatType === 'p2p' && <Field label="私聊前缀（可选）" htmlFor={`personal-prefix-${i}`} hint="末尾空格会保留。">
+              <input id={`personal-prefix-${i}`} class="input" aria-label="私聊前缀" placeholder="/orca " value={rule.p2pPrefix ?? ''}
                 onInput={e => update(i, { p2pPrefix: e.currentTarget.value })} />
             </Field>}
           </fieldset>

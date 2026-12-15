@@ -18,7 +18,7 @@ import { execFile, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { BotChatView, TranscriptEntry } from './replies'
 import { newestAssistantText } from './replies'
@@ -544,9 +544,4 @@ export function buildCmdCommandLine(command: string, args: readonly string[]): s
 
 export function createOrcaCli(options: OrcaCliOptions = {}): OrcaCli {
   return new OrcaCli(options)
-}
-
-// Re-exported for callers that only need the executable name in an error message.
-export function commandExtension(command: string): string {
-  return extname(command)
 }

@@ -2,8 +2,12 @@ import type { NormalizedMessage } from '@larksuite/channel'
 import type { PolicyMessage } from './policy'
 import type { ThreadSession } from './thread-session'
 
+// SDK 按 chatId 聚合文本，会把同群不同话题的消息合并。
+export const CHANNEL_SAFETY = { batch: { text: { maxMessages: 1 } } }
+
 export interface IncomingMessage extends PolicyMessage {
   messageId: string
+  minuteStart?: number
   senderName?: string
   chatName?: string
   rootId?: string

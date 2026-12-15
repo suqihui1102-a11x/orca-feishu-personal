@@ -10,6 +10,7 @@ import {
   buildTextSaveInput,
   countDirtyTextKeys,
   decideView,
+  dirtyPersonalFields,
   dirtyTextKeys,
   draftFromConfig,
   draftToInput,
@@ -381,4 +382,47 @@ test('个人规则随显式保存提交，其他控件自动保存时不带入�
   assert.deepEqual(mergeConfigIntoDraft(CONFIG, draft, CONFIG), draft)
   assert.deepEqual(buildTextSaveInput(CONFIG, draft).personalChats, draft.personalChats)
   assert.deepEqual(revertTextDraft(draft, CONFIG), draftFromConfig(CONFIG))
+})
+
+test('个人字段独立合并，排队保存不重新启用另一面板刚关闭的轮询', () => {
+  const previous = { ...CONFIG, personalSelfAtEnabled: true, ownerOpenId: 'ou_before' }
+  const draft = { ...draftFromConfig(previous), personalPollIntervalSec: 30 }
+  const patch = dirtyPersonalFields(draft, previous)
+  assert.deepEqual(patch, { personalPollIntervalSec: 30 })
+  const next: ConfigView = { ...CONFIG, ownerOpenId: 'ou_after',
+    personalChats: [{ chatId: 'oc_new', chatType: 'group', replyAs: 'bot', followUp: 'explicit' }] }
+  const merged = mergeConfigIntoDraft(next, draft, previous)
+  assert.deepEqual(merged, { ...draftFromConfig(next), personalPollIntervalSec: 30 })
+  const input = buildTextSaveInput(next, { ...draftFromConfig(next), ...patch })
+  assert.equal(input.personalPollIntervalSec, 30)
+  assert.ok(!('personalSelfAtEnabled' in input))
+  assert.ok(!('ownerOpenId' in input))
+  assert.ok(!('personalChats' in input))
+  const edited = { ...merged, ownerOpenId: 'ou_local', personalChats: [] }
+  const changed = { ...next, personalPollIntervalSec: 30 }
+  assert.deepEqual(dirtyPersonalFields(edited, changed), { ownerOpenId: 'ou_local', personalChats: [] })
+})
+
+test('临时清空和越界的轮询间隔不能写入配置', () => {
+  for (const seconds of [NaN, 4, 5.5, 121]) {
+    const draft = { ...draftFromConfig(CONFIG), personalPollIntervalSec: seconds }
+    assert.throws(() => buildTextSaveInput(CONFIG, draft), /5–120/)
+  }
+  for (const seconds of [5, 120]) {
+    const draft = { ...draftFromConfig(CONFIG), personalPollIntervalSec: seconds }
+    assert.equal(buildTextSaveInput(CONFIG, draft).personalPollIntervalSec, seconds)
+  }
+})
+
+test('密钥广播保留手动填写的应用信息，过期二维码事件不改变当前会话', () => {
+  const draft = { ...draftFromConfig(CONFIG), appId: 'cli_new', domain: 'lark' as const }
+  assert.deepEqual(mergeConfigIntoDraft({ ...CONFIG, hasSecret: false }, draft, CONFIG), draft)
+  const ready = qrReducer(INITIAL_QR_STATE, {
+    type: 'ready', session: { sessionId: 'session-2', authUrl: 'https://example.test/qr' }
+  })
+  for (const state of [INITIAL_QR_STATE, ready]) {
+    for (const status of ['success', 'error', 'cancelled', 'polling'] as const) {
+      assert.equal(qrReducer(state, { type: 'update', event: update(status) }), state)
+    }
+  }
 })

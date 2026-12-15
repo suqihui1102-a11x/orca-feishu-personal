@@ -4,16 +4,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { fromChannel } from '../src/incoming'
+import { CHANNEL_SAFETY, fromChannel } from '../src/incoming'
+import * as sdk from '@larksuite/channel'
 import type { RawMessageEvent } from '@larksuite/channel'
-
-let sdk: typeof import('@larksuite/channel') | null = null
-try {
-  sdk = await import('@larksuite/channel')
-} catch {
-  sdk = null
-}
-const skip = sdk ? false : '@larksuite/channel is unavailable'
 
 const BOT_OPEN_ID = 'ou_bot'
 
@@ -32,7 +25,6 @@ function rawEvent(mentions: RawMessageEvent['message']['mentions']): RawMessageE
 }
 
 async function normalizeEvent(mentions: RawMessageEvent['message']['mentions']) {
-  assert.ok(sdk, 'the SDK must be imported for this test to run')
   return sdk.normalize(rawEvent(mentions), {
     botIdentity: { openId: BOT_OPEN_ID, name: 'Bot' }
   })
@@ -41,13 +33,7 @@ async function normalizeEvent(mentions: RawMessageEvent['message']['mentions']) 
 test('SDK: @larksuiteoapi/node-sdk exports registerApp for the QR flow', async () => {
   // The QR module calls the SDK's top-level `registerApp`; a future major that
   // moves it would break one-click authorization with no other signal.
-  let nodeSdk: typeof import('@larksuiteoapi/node-sdk') | null = null
-  try {
-    nodeSdk = await import('@larksuiteoapi/node-sdk')
-  } catch {
-    nodeSdk = null
-  }
-  assert.ok(nodeSdk, '@larksuiteoapi/node-sdk must be installed')
+  const nodeSdk = await import('@larksuiteoapi/node-sdk')
   assert.equal(typeof nodeSdk.registerApp, 'function')
 })
 
@@ -61,7 +47,7 @@ test('package.json pins @larksuiteoapi/node-sdk to the lockfile version 1.77.0',
   assert.equal(pkg.dependencies?.['@larksuiteoapi/node-sdk'], '1.77.0')
 })
 
-test('SDK: a normal text user message fills senderType and rawContentType', { skip }, async () => {
+test('SDK: a normal text user message fills senderType and rawContentType', async () => {
   // policy fails closed on a missing sender_type/message_type; the SDK must
   // keep populating both for an ordinary user text event.
   const message = await normalizeEvent([])
@@ -70,13 +56,13 @@ test('SDK: a normal text user message fills senderType and rawContentType', { sk
   assert.equal(message.rawContentType, 'text')
 })
 
-test('SDK: an @all-only event sets mentionAll but not mentionedBot', { skip }, async () => {
+test('SDK: an @all-only event sets mentionAll but not mentionedBot', async () => {
   const message = await normalizeEvent([{ key: '@_all', id: {}, name: '所有人' }])
   assert.equal(message.mentionAll, true)
   assert.equal(message.mentionedBot, false)
 })
 
-test('SDK: @all plus a direct @bot sets both flags', { skip }, async () => {
+test('SDK: @all plus a direct @bot sets both flags', async () => {
   const message = await normalizeEvent([
     { key: '@_all', id: {}, name: '所有人' },
     { key: '@_user_1', id: { open_id: BOT_OPEN_ID }, name: 'Bot' }
@@ -85,8 +71,7 @@ test('SDK: @all plus a direct @bot sets both flags', { skip }, async () => {
   assert.equal(message.mentionedBot, true)
 })
 
-test('SDK 标准化后保留根消息、话题和结构化提及', { skip }, async () => {
-  assert.ok(sdk)
+test('SDK 标准化后保留根消息、话题和结构化提及', async () => {
   const raw = rawEvent([{ key: '@_user_1', id: { open_id: BOT_OPEN_ID }, name: 'Bot' }])
   raw.message.root_id = 'om_root'
   raw.message.thread_id = 'omt_example'
@@ -94,4 +79,32 @@ test('SDK 标准化后保留根消息、话题和结构化提及', { skip }, asy
   assert.equal(item.rootId, 'om_root')
   assert.equal(item.threadId, 'omt_example')
   assert.equal(item.mentions?.[0].openId, BOT_OPEN_ID)
+})
+
+test('SDK 实际消息管线分别回调同群连续到达的两个话题', async () => {
+  const channel = sdk.createLarkChannel({
+    appId: 'cli_example', appSecret: 'example', safety: CHANNEL_SAFETY,
+    policy: { requireMention: true }, logger: { info() {}, debug() {}, warn() {}, error() {}, trace() {} }
+  })
+  // 只绕开网络连接，使用 SDK 的事件标准化、策略、去重和聊天队列。
+  const pipeline = channel as unknown as {
+    registerDispatcherHandlers(): void
+    dispatchToHandlers(type: string, raw: RawMessageEvent): Promise<void>
+    safety: { dispose(): Promise<void> }
+  }
+  channel.botIdentity = { openId: BOT_OPEN_ID, name: 'Bot' }
+  pipeline.registerDispatcherHandlers()
+  const received: unknown[] = []
+  channel.on('message', ({ rootId, messageId }) => { received.push([rootId, messageId]) })
+  try {
+    await Promise.all(['a', 'b'].map(id => {
+      const raw = rawEvent([{ key: '@_user_1', id: { open_id: BOT_OPEN_ID }, name: 'Bot' }])
+      Object.assign(raw.message, { root_id: 'root_' + id, thread_id: 'omt_' + id,
+        message_id: 'om_' + id, create_time: String(Date.now()), content: JSON.stringify({ text: '@_user_1 hello' }) })
+      return pipeline.dispatchToHandlers('im.message.receive_v1', raw)
+    }))
+  } finally {
+    await pipeline.safety.dispose()
+  }
+  assert.deepEqual(received, [['root_a', 'om_a'], ['root_b', 'om_b']])
 })

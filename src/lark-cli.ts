@@ -5,6 +5,7 @@ import type { RawReferenceItem } from './reference'
 
 interface CliMessage {
   message_id: string
+  upper_message_id?: string
   chat_id?: string
   msg_type: string
   sender?: { id?: string; sender_type?: string; type?: string; name?: string }
@@ -68,9 +69,10 @@ const execute: RunCli = (args, stdin) => new Promise((resolve, reject) => {
 })
 
 function timestamp(value: number | string): { ms: number; minuteOnly: boolean } {
-  const n = Number(value)
-  if (Number.isFinite(n)) return { ms: n < 1e12 ? n * 1000 : n, minuteOnly: false }
   const text = String(value).trim()
+  if (!text) return { ms: NaN, minuteOnly: false }
+  const n = Number(text)
+  if (Number.isFinite(n)) return { ms: n < 1e12 ? n * 1000 : n, minuteOnly: false }
   const minuteOnly = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(text)
   return { ms: Date.parse(minuteOnly ? text.replace(' ', 'T') : text), minuteOnly }
 }
@@ -113,6 +115,7 @@ export class LarkCli {
           senderId: row.sender?.id ?? '', senderName: row.sender?.name,
           senderType: row.sender?.sender_type ?? row.sender?.type, mentionedBot: false,
           rootId: row.root_id, threadId: row.thread_id, parentId: row.parent_id || row.reply_to, createTime,
+          ...(parsed.minuteOnly ? { minuteStart: parsed.ms } : {}),
           rawContentType: row.msg_type, content: typeof row.content === 'string' ? row.content : '',
           mentions: row.mentions?.map(m => ({
             key: m.key, name: m.name, openId: typeof m.id === 'string' ? m.id : m.id?.open_id
@@ -130,8 +133,12 @@ export class LarkCli {
   async fetchRawMessage(id: string): Promise<RawReferenceItem[]> {
     const data = await this.run(['im', '+messages-mget', '--as', 'user', '--message-ids', id,
       '--no-reactions', '--format', 'json'])
-    return (data.messages ?? []).filter(m => m.message_id === id).map(m => ({
-      message_id: id, msg_type: m.msg_type, sender: m.sender, deleted: m.deleted,
+    const rows = data.messages ?? []
+    const parent = rows.find(m => m.message_id === id)
+    const merged = parent ? parent.msg_type === 'merge_forward' : rows.some(m => m.upper_message_id === id)
+    return rows.filter(m => merged || m.message_id === id).map(m => ({
+      message_id: m.message_id, upper_message_id: m.upper_message_id, create_time: m.create_time,
+      msg_type: m.msg_type, sender: m.sender, deleted: m.deleted,
       body: { content: JSON.stringify({ text: m.content }) }
     }))
   }

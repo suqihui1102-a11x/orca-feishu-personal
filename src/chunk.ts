@@ -70,6 +70,7 @@ function safeCut(text: string, room: number): number {
  * one part and reopened in the next. A single part is returned unprefixed.
  */
 export function chunkText(input: string, limit = 4000): string[] {
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError('分段长度必须为正整数')
   const text = input.replace(/\r\n?/g, '\n')
   if (!text.trim()) return []
   if (text.length <= limit) return [text]
@@ -90,38 +91,27 @@ export function chunkText(input: string, limit = 4000): string[] {
   for (const line of lines) {
     const fenceMatch = fenceAt(line)
     const closing = fence !== null && fenceMatch !== null && fenceMatch.marker === fence.marker
-    const reserve = fence && !closing ? 4 : 0
-
+    // 开头和结尾都要放得下，并至少为一个完整字符留出空间。超长标记按普通文本切分。
+    const opening = !fence && fenceMatch && line.length + closeFence().length + 2 <= limit
+    const reserve = opening || (fence && !closing) ? closeFence().length : 0
     if (current && current.length + line.length + reserve > limit) {
       flush(true)
+      if (fence && closing && openFence(fence).length + line.length > limit) fence = null
       if (fence) current = openFence(fence)
     }
 
-    if (line.length + reserve > limit) {
-      // A line longer than one part: hard-split it.
-      let rest = line
-      while (rest.length > 0) {
-        const room = limit - current.length - (fence && !closing ? 4 : 0)
-        if (room <= 0) {
-          flush(true)
-          if (fence) current = openFence(fence)
-          continue
-        }
-        if (rest.length <= room) {
-          current += rest
-          break
-        }
-        const cut = safeCut(rest, room)
-        current += rest.slice(0, cut)
-        flush(true)
-        rest = rest.slice(cut)
-        if (fence) current = openFence(fence)
-      }
-    } else {
-      current += line
+    // 重开的围栏占用本段预算，即使原始行本身没有超长也可能需要硬切。
+    let rest = line
+    while (current.length + rest.length + reserve > limit) {
+      const cut = safeCut(rest, limit - current.length - reserve)
+      current += rest.slice(0, cut)
+      flush(true)
+      rest = rest.slice(cut)
+      if (fence) current = openFence(fence)
     }
+    current += rest
 
-    if (fenceMatch && !closing && fence === null) {
+    if (opening) {
       fence = { marker: fenceMatch.marker, info: fenceMatch.info }
     } else if (closing) {
       fence = null

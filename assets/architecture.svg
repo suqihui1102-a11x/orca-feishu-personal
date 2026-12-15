@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="560" viewBox="0 0 1160 560" role="img" aria-label="Feishu Bridge Personal Architecture">
+  <defs>
+    <linearGradient id="canvasBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#080E1A"/>
+      <stop offset="100%" stop-color="#0E1A2D"/>
+    </linearGradient>
+    <linearGradient id="coreBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#112036"/>
+      <stop offset="100%" stop-color="#0D1829"/>
+    </linearGradient>
+    <linearGradient id="cyanLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arrowMint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2DD4BF"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+
+  <!-- Rounded dark card canvas (crisp in both Light and Dark GitHub themes) -->
+  <rect x="0" y="0" width="1160" height="560" rx="20" fill="url(#canvasBg)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="46" font-family="SF Pro Display, Hiragino Sans GB, PingFang SC, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">Feishu Bridge Personal · 双入口与严格话题隔离架构</text>
+  <text x="1124" y="46" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#64748B">secrets:own · storage:own · zero-telemetry</text>
+  <line x1="36" y1="64" x2="1124" y2="64" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- Column headers -->
+  <text x="40" y="96" font-family="SF Pro Text, Hiragino Sans GB, sans-serif" font-size="12" font-weight="600" letter-spacing="1.2" fill="#5EEAD4">01 · 双入站通道（FEISHU / LARK）</text>
+  <text x="364" y="96" font-family="SF Pro Text, Hiragino Sans GB, sans-serif" font-size="12" font-weight="600" letter-spacing="1.2" fill="#38BDF8">02 · TRUSTED WORKER 核心桥接引擎</text>
+  <text x="804" y="96" font-family="SF Pro Text, Hiragino Sans GB, sans-serif" font-size="12" font-weight="600" letter-spacing="1.2" fill="#CBD5E1">03 · 本机 ORCA 执行与严格投递</text>
+
+  <!-- LEFT COL: Ingress 1 (Bot WS) -->
+  <rect x="36" y="114" width="278" height="170" rx="14" fill="#101D31" stroke="#2DD4BF" stroke-opacity="0.45" stroke-width="1.2"/>
+  <rect x="54" y="132" width="84" height="22" rx="11" fill="#14B8A6" fill-opacity="0.18"/>
+  <text x="96" y="147" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11" font-weight="600" fill="#5EEAD4">BOT WS</text>
+  <text x="54" y="178" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="16" font-weight="700" fill="#F1F5F9">飞书长连接入站</text>
+  <text x="54" y="202" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">@larksuite/channel (WS)</text>
+  <text x="54" y="228" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">• 私聊 DM + 群内直接 @机器人</text>
+  <text x="54" y="250" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">• 禁用跨话题批合并 (maxMessages=1)</text>
+  <text x="54" y="272" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#94A3B8">• 扫码建应用 / 手动凭据 (OS 密钥库)</text>
+
+  <!-- LEFT COL: Ingress 2 (User Poller) -->
+  <rect x="36" y="308" width="278" height="176" rx="14" fill="#101D31" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.2"/>
+  <rect x="54" y="326" width="114" height="22" rx="11" fill="#0EA5E9" fill-opacity="0.18"/>
+  <text x="111" y="341" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11" font-weight="600" fill="#7DD3FC">USER POLLER</text>
+  <text x="54" y="372" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="16" font-weight="700" fill="#F1F5F9">白名单个人自 @（可选）</text>
+  <text x="54" y="396" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">lark-cli --as user</text>
+  <text x="54" y="422" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">• 仅认 Owner 本人结构化自 @</text>
+  <text x="54" y="444" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">• 话题内直聊自动续接 (followUp)</text>
+  <text x="54" y="466" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#94A3B8">• 启动 seed + 90s 重叠 + 限流退避</text>
+
+  <!-- CENTER COL: Core Bridge Container -->
+  <rect x="360" y="114" width="396" height="370" rx="16" fill="url(#coreBg)" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="1.2"/>
+
+  <!-- Core Box 1: Policy & Dedup -->
+  <rect x="380" y="134" width="356" height="94" rx="12" fill="#0B1525" stroke="#334155" stroke-width="1"/>
+  <text x="398" y="160" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="14.5" font-weight="700" fill="#F8FAFC">1. 默认拒绝策略 + 持久化去重防循环</text>
+  <text x="398" y="184" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">双层白名单（群 chat_id + 严格发送者 open_id）</text>
+  <text x="398" y="206" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12" fill="#94A3B8">inbox / outbox / pending 锁 · 60s 熔断防自触发</text>
+
+  <!-- Core Box 2: Thread Isolation & Routing -->
+  <rect x="380" y="246" width="356" height="106" rx="12" fill="#0B1525" stroke="#2DD4BF" stroke-opacity="0.4" stroke-width="1"/>
+  <text x="398" y="272" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="14.5" font-weight="700" fill="#5EEAD4">2. 话题隔离映射 &amp; 多 Bot 路由队列</text>
+  <text x="398" y="296" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#CBD5E1">(appId, chatId, rootMsgId) → Orca Chat</text>
+  <text x="398" y="318" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">话题内串行 · 跨话题并发 · 同 Bot 建聊串行锁</text>
+  <text x="398" y="339" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">/&lt;BotName&gt;  ·  /new  ·  /status</text>
+
+  <!-- Core Box 3: Reference & Progress -->
+  <rect x="380" y="370" width="356" height="94" rx="12" fill="#0B1525" stroke="#334155" stroke-width="1"/>
+  <text x="398" y="396" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="14.5" font-weight="700" fill="#F8FAFC">3. 安全引用展开 &amp; 分级进度卡</text>
+  <text x="398" y="420" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">引用/合并转发包裹在不可信边界，发送者匿名化</text>
+  <text x="398" y="442" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12" fill="#94A3B8">群基础卡 vs 信任发送者私聊脱敏细节卡（只读日志）</text>
+
+  <!-- Internal vertical connectors inside Core -->
+  <line x1="558" y1="228" x2="558" y2="244" stroke="#38BDF8" stroke-width="1.6" marker-end="url(#arrowCyan)"/>
+  <line x1="558" y1="352" x2="558" y2="368" stroke="#38BDF8" stroke-width="1.6" marker-end="url(#arrowCyan)"/>
+
+  <!-- RIGHT COL: Box 1 Local Orca CLI -->
+  <rect x="802" y="114" width="322" height="170" rx="14" fill="#101D31" stroke="#CBD5E1" stroke-opacity="0.35" stroke-width="1.2"/>
+  <rect x="820" y="132" width="110" height="22" rx="11" fill="#E2E8F0" fill-opacity="0.12"/>
+  <text x="875" y="147" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11" font-weight="600" fill="#E2E8F0">LOCAL ORCA</text>
+  <text x="820" y="178" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">本机 Orca Bot 执行</text>
+  <text x="820" y="202" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">orca orchestration send / agent read</text>
+  <text x="820" y="228" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">• 0600 临时文件 handoff（用完即删）</text>
+  <text x="820" y="250" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#CBD5E1">• 10 位随机标题标记严格发现新会话</text>
+  <text x="820" y="272" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#94A3B8">• 按正文前缀 + [ref: msgId] 精确归属回复</text>
+
+  <!-- RIGHT COL: Box 2 Strict Delivery -->
+  <rect x="802" y="308" width="322" height="176" rx="14" fill="#101D31" stroke="#2DD4BF" stroke-opacity="0.45" stroke-width="1.2"/>
+  <rect x="820" y="326" width="144" height="22" rx="11" fill="#14B8A6" fill-opacity="0.18"/>
+  <text x="892" y="341" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11" font-weight="600" fill="#5EEAD4">STRICT DELIVERY</text>
+  <text x="820" y="372" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">三通道严格回传（4000 字分段）</text>
+  <text x="820" y="400" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#5EEAD4">• bot：Bot 在原消息话题内回复 (UUID 幂等)</text>
+  <text x="820" y="424" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#7DD3FC">• owner-dm：群内静默，私聊附回群 AppLink</text>
+  <text x="820" y="448" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="12.5" fill="#E2E8F0">• user：本人身份话题回复（stdin + 防回声）</text>
+  <text x="820" y="471" font-family="Hiragino Sans GB, PingFang SC, sans-serif" font-size="11.5" fill="#94A3B8">根消息撤回即中止 · 绝不越界漏发至群主时间线</text>
+
+  <!-- Horizontal arrows: Left -> Center -->
+  <path d="M 314 196 H 356" fill="none" stroke="#2DD4BF" stroke-width="2" marker-end="url(#arrowMint)"/>
+  <path d="M 314 396 H 336 V 206 H 356" fill="none" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- Horizontal arrows: Center -> Right -->
+  <path d="M 756 244 H 776 V 176 H 798" fill="none" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrowSlate)"/>
+  <path d="M 802 232 H 782 V 302 H 760" fill="none" stroke="#38BDF8" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrowCyan)"/>
+  <path d="M 756 410 H 798" fill="none" stroke="#2DD4BF" stroke-width="2" marker-end="url(#arrowMint)"/>
+
+  <!-- Bottom security & isolation footer bar -->
+  <rect x="36" y="502" width="1088" height="38" rx="10" fill="#0B1424" stroke="#1E293B" stroke-width="1"/>
+  <text x="580" y="526" text-anchor="middle" font-family="Hiragino Sans GB, PingFang SC, SF Pro Text, sans-serif" font-size="12.5" fill="#94A3B8">安全基线：OS 密钥库隔离 App Secret · 合并系统根证书（不关闭 TLS 校验）· 不申请 im:resource · 全链路凭据与控制符净化</text>
+</svg>

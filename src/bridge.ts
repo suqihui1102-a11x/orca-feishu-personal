@@ -18,6 +18,7 @@ import {
 import {
   appendHandoffRef,
   emptyTranscriptSnapshot,
+  handoffEntryIndex,
   handoffReplyText,
   progressView,
   transcriptChanged,
@@ -130,6 +131,7 @@ export const NOTIFY = {
   forwardFailed: '机器人回复转发失败，请稍后在 Orca 中查看。',
   queueFull: '当前消息较多，请稍后再试。',
   senderRateLimited: '发送过于频繁，请稍后再试。',
+  resetFailed: '重置会话映射失败，请稍后重试。',
   newChatStarted: '已重置当前会话映射。下一条消息会新建一个 Orca 聊天。',
   emptyRoutedRequest: '请在 /Bot 名称后写明需求，例如 /BotName 帮我总结这段内容。',
   privateUnavailable: '无法私聊原消息发送者（缺少 ou_ open_id），本次群聊触发不回复。',
@@ -235,7 +237,6 @@ interface QueueState {
 export interface BridgeDeps extends DeliveryPorts {
   userReferences?: ReferencePort
   gateway: BridgeGateway
-  log: (message: string) => void
   onRefused?: (refused: LastRefused) => void | Promise<void>
   dedup?: Deduper
   options?: BridgeOptions
@@ -326,6 +327,7 @@ export class Bridge {
     const now = this.now()
     if (!message.messageId || message.content?.trimStart().startsWith('[Orca · ') ||
         this.dedup.has(message.messageId, now)) return { allowed: false, reason: 'duplicate' }
+    const original = message
     const fromPoller = message.source === 'user'
     const rule = config.personalChats.find(r => r.chatId === message.chatId && r.chatType === message.chatType)
     const root = message.rootId || message.messageId
@@ -383,38 +385,65 @@ export class Bridge {
         (route.kind !== 'new' && route.kind !== 'status'))
     }
     const session = message.session
-    const state = await this.mappings.messages.admit(message.messageId,
-      session ? threadKey(session) : '', now, !paused && !!trigger && trigger.automatic)
-    if (state === 'duplicate' || state === 'pending') return { allowed: false, reason: state }
-    // 暂停期间也记入 inbox，解锁时不能回放这些请求。
-    if (paused) return { allowed: false, reason: 'paused' }
-    if (session) {
-      if (state === 'paused') {
-        await this.mappings.threads.save(session, { status: 'paused' })
-        this.log('自动续聊触发过快，已暂停该话题，请显式发送 /new 重置。')
-        return { allowed: false, reason: 'paused' }
-      }
-      message.session = await this.mappings.threads.save(session, {
-        lastActiveAt: now, ...(message.threadId ? { threadId: message.threadId } : {})
+    // 暂停期间收到的普通消息直接记入 inbox，不能等发送结束再按已解锁的状态重试。
+    const key = session && !paused ? threadKey(session) : ''
+    const state = await this.mappings.messages.admit(message.messageId, key, now,
+      !paused && !!trigger && trigger.automatic, fromPoller || !key ? undefined : async () => {
+        try {
+          await this.handleMessage(original)
+        } catch (error) {
+          this.log('重试话题消息失败：' + describeError(error))
+        }
       })
-      if (message.session.ownerId !== message.senderId) return { allowed: false, reason: 'not_owner' }
+    if (state === 'queue_full') this.log('话题待重试消息已达上限。')
+    if (state === 'duplicate' || state === 'pending' || state === 'queue_full') {
+      return { allowed: false, reason: state }
     }
-    if (this.stopped) return { allowed: false, reason: 'stale' }
+    if (paused) return { allowed: false, reason: 'paused' }
+    let reserved = true
+    try {
+      if (this.stopped) return { allowed: false, reason: 'stale' }
+      if (session) {
+        if (state === 'paused') {
+          await this.mappings.threads.save(session, { status: 'paused' })
+          reserved = false
+          this.log('自动续聊触发过快，已暂停该话题，请显式发送 /new 重置。')
+          return { allowed: false, reason: 'paused' }
+        }
+        message.session = await this.mappings.threads.save(session, {
+          lastActiveAt: now, ...(message.threadId ? { threadId: message.threadId } : {})
+        })
+        if (message.session.ownerId !== message.senderId) return { allowed: false, reason: 'not_owner' }
+      }
+      if (this.stopped) return { allowed: false, reason: 'stale' }
+      reserved = false
+    } finally {
+      if (reserved) {
+        try {
+          await this.mappings.messages.rollback(message.messageId, key)
+        } catch (error) {
+          this.log('撤销消息占用失败：' + describeError(error))
+        }
+      }
+    }
     this.dedup.add(message.messageId, now)
     const admission = this.enqueue(message)
     if (admission === 'queued') return decision
     if (admission === 'queue_full') {
-      await this.noticeDrop(message, NOTIFY.queueFull)
+      await this.noticeDrop(message, config, NOTIFY.queueFull)
       return { allowed: false, reason: 'queue_full' }
     }
-    await this.noticeDrop(message, NOTIFY.senderRateLimited)
+    await this.noticeDrop(message, config, NOTIFY.senderRateLimited)
     return { allowed: false, reason: 'rate_limited' }
   }
 
   stop(): void {
     this.stopped = true
-    for (const queue of this.queues.values()) queue.items.length = 0
-    this.queues.clear()
+    this.mappings.messages.clearRetries()
+    for (const [key, queue] of this.queues) {
+      queue.items.length = 0
+      if (!queue.running) this.queues.delete(key)
+    }
     this.senderBuckets.clear()
     this.lastDropNoticeAt.clear()
     if (this.journalResolved && this.journal) {
@@ -502,7 +531,7 @@ export class Bridge {
   }
 
   /** At most one drop notice per chat every `queueNoticeIntervalMs`. */
-  private async noticeDrop(message: IncomingMessage, text: string): Promise<void> {
+  private async noticeDrop(message: IncomingMessage, config: BridgeConfig, text: string): Promise<void> {
     const now = this.now()
     const key = message.session ? threadKey(message.session) : message.chatId
     const last = this.lastDropNoticeAt.get(key)
@@ -513,8 +542,12 @@ export class Bridge {
     ) {
       return
     }
+    this.lastDropNoticeAt.delete(key)
+    if (this.lastDropNoticeAt.size >= 1000) {
+      this.lastDropNoticeAt.delete(this.lastDropNoticeAt.keys().next().value!)
+    }
     this.lastDropNoticeAt.set(key, now)
-    await this.notify(message, text, true)
+    await this.notify(message, config, text, true)
   }
 
   private async drain(chatId: string): Promise<void> {
@@ -525,11 +558,12 @@ export class Bridge {
       while (!this.stopped && queue.items.length > 0) {
         const item = queue.items.shift()
         if (!item) break
+        const config = { ...this.getConfig() }
         try {
-          await this.process(item)
+          await this.process(item, config)
         } catch (error) {
           this.log('处理消息失败：' + describeError(error))
-          if (item.session && !this.stopped) await this.notify(item, NOTIFY.createFailed, true)
+          if (item.session && !this.stopped) await this.notify(item, config, NOTIFY.createFailed, true)
         }
       }
     } finally {
@@ -539,8 +573,7 @@ export class Bridge {
     }
   }
 
-  private async process(item: IncomingMessage): Promise<void> {
-    const config = this.getConfig()
+  private async process(item: IncomingMessage, config: BridgeConfig): Promise<void> {
     if (item.session) {
       const s = item.session
       if (s.appId !== config.appId || (s.personal && (!config.personalSelfAtEnabled ||
@@ -553,11 +586,11 @@ export class Bridge {
     const session = item.session
     const defaultBot = session?.botName || primaryBot
     if (session && route.kind !== 'message' && route.bot && route.bot !== defaultBot) {
-      await this.notify(item, '这个话题已绑定 ' + defaultBot + '，请新开话题使用其他 Bot。', true)
+      await this.notify(item, config, '这个话题已绑定 ' + defaultBot + '，请新开话题使用其他 Bot。', true)
       return
     }
     if (session && defaultBot !== primaryBot && !config.routableBots.includes(defaultBot)) {
-      await this.notify(item, '此话题的 Bot 已不在允许列表中，请新开话题。', true)
+      await this.notify(item, config, '此话题的 Bot 已不在允许列表中，请新开话题。', true)
       return
     }
     // Commands are answered directly and never reach a bot turn.
@@ -573,15 +606,18 @@ export class Bridge {
       // The reset is scoped to that bot's own mapping key.
       bot = route.bot ?? defaultBot
       if (!bot) {
-        await this.notify(item, NOTIFY.noBot, false)
+        await this.notify(item, config, NOTIFY.noBot, false)
         return
       }
       if (session) {
         item.session = await this.mappings.threads.save(session, { orcaChatId: null, status: 'active' })
         this.mappings.messages.resume(threadKey(session))
-      } else await this.resetMapping(item.chatId, bot, primaryBot)
+      } else if (!await this.resetMapping(item.chatId, bot, primaryBot)) {
+        await this.notify(item, config, NOTIFY.resetFailed, false)
+        return
+      }
       if (!route.text) {
-        await this.notify(item, NOTIFY.newChatStarted, false)
+        await this.notify(item, config, NOTIFY.newChatStarted, false)
         return
       }
       requestText = route.text
@@ -591,7 +627,7 @@ export class Bridge {
     }
 
     if (!bot) {
-      await this.notify(item, NOTIFY.noBot, false)
+      await this.notify(item, config, NOTIFY.noBot, false)
       return
     }
 
@@ -600,7 +636,7 @@ export class Bridge {
     const mergeForward = item.rawContentType === 'merge_forward'
     if (!requestText.trim() && !mergeForward) {
       await this.notify(
-        item,
+        item, config,
         route.kind === 'route' ? NOTIFY.emptyRoutedRequest : NOTIFY.noBot,
         false
       )
@@ -638,7 +674,7 @@ export class Bridge {
       this.log(`读取 Bot 会话失败：${describeError(error)}`)
       // A burst of queued messages all fail here; one notice per chat/window is
       // enough. The next message still retries the read.
-      await this.noticeDrop(item, NOTIFY.chatListFailed)
+      await this.noticeDrop(item, config, NOTIFY.chatListFailed)
       return
     }
 
@@ -713,7 +749,7 @@ export class Bridge {
       }
       if (!discovered) {
         this.log('新建 Bot 会话后没有找到新的会话 id')
-        await this.notify(item, NOTIFY.createFailed, false)
+        await this.notify(item, config, NOTIFY.createFailed, false)
         return
       }
       orcaChatId = discovered.id
@@ -722,6 +758,7 @@ export class Bridge {
       } else await this.mappings.set(key, orcaChatId, this.now())
     } else {
       baseline = await this.readSnapshot(orcaChatId)
+      if (this.stopped) return
       sentAt = this.now()
       await this.gateway.sendHandoff({ bot, chat: orcaChatId, subject, body })
     }
@@ -740,6 +777,7 @@ export class Bridge {
       baseline,
       sentAt,
       body,
+      this.resolveReplyTimeoutMs(config),
       progress
         ? (basic, detail) => {
             lastBasic = basic
@@ -760,27 +798,29 @@ export class Bridge {
           reply.detail
         )
         // The card already says it failed; a second Feishu message would be noise.
-        if (!forwarded && !finished && !item.session) await this.notify(item, NOTIFY.forwardFailed, false)
+        if (!forwarded && !finished && !item.session) await this.notify(item, config, NOTIFY.forwardFailed, false)
       } else if (!forwarded && !item.session) {
-        await this.notify(item, NOTIFY.forwardFailed, false)
+        await this.notify(item, config, NOTIFY.forwardFailed, false)
       }
       return
     }
 
     if (progress) {
       const finished = await progress.finish('timeout', lastBasic, lastDetail)
-      if (!finished) await this.notify(item, NOTIFY.timedOut, true)
+      if (!finished) await this.notify(item, config, NOTIFY.timedOut, true)
     } else {
-      await this.notify(item, NOTIFY.timedOut, true)
+      await this.notify(item, config, NOTIFY.timedOut, true)
     }
   }
 
   /** Forgets one (Feishu chat, bot) session mapping. */
-  private async resetMapping(chatId: string, bot: string, primaryBot: string): Promise<void> {
+  private async resetMapping(chatId: string, bot: string, primaryBot: string): Promise<boolean> {
     try {
       await this.mappings.remove(mappingKey(chatId, bot, primaryBot))
+      return true
     } catch (error) {
       this.log(`重置会话映射失败：${describeError(error)}`)
+      return false
     }
   }
 
@@ -794,7 +834,7 @@ export class Bridge {
     config: BridgeConfig
   ): Promise<void> {
     if (!bot) {
-      await this.notify(item, NOTIFY.noBot, false)
+      await this.notify(item, config, NOTIFY.noBot, false)
       return
     }
     let mapped = false
@@ -820,7 +860,7 @@ export class Bridge {
       `群聊回复：${target.privateMode ? '私聊发送者' : item.session ? '话题回复' : '群内回复'}`,
       `可路由 Bot：${routable}`
     ].join('\n')
-    await this.notify(item, text, true)
+    await this.notify(item, config, text, true)
   }
 
   /**
@@ -894,18 +934,18 @@ export class Bridge {
     const bindings: ProgressCardBinding[] = []
     const target = this.replyTarget(item, config)
     if (target.privateMode) {
-      // owner-dm: the group sees neither a card nor a reply; the detail card
-      // goes privately to the triggering sender. No card is addressed by id.
+      // 私聊投递不代表有权查看工具参数和审批详情。
       if (!target.chatId) {
         this.log(NOTIFY.privateUnavailable)
         return null
       }
-      const detail = await this.sendProgressCard(item, target.chatId, bot, startedAt, {
-        detail: true,
-        context: detailContext(item),
-        label: '私聊细节卡'
+      const detail = isTrustedDetailSender(item, config)
+      const card = await this.sendProgressCard(item, target.chatId, bot, startedAt, {
+        detail,
+        context: detail ? detailContext(item) : undefined,
+        label: detail ? '私聊细节卡' : '私聊基础卡'
       })
-      if (detail) bindings.push({ card: detail, level: 'detail', primary: true })
+      if (card) bindings.push({ card, level: detail ? 'detail' : 'basic', primary: true })
       return bindings.length > 0 ? new ProgressCards(bindings) : null
     }
 
@@ -993,9 +1033,9 @@ export class Bridge {
    * otherwise the saved config decides. It is snapshotted once per turn, so a
    * config change while waiting affects the next message, not this one.
    */
-  private resolveReplyTimeoutMs(): number {
+  private resolveReplyTimeoutMs(config: BridgeConfig): number {
     if (this.replyTimeoutOverrideMs !== undefined) return this.replyTimeoutOverrideMs
-    return normalizeReplyTimeoutMinutes(this.getConfig().replyTimeoutMinutes) * 60_000
+    return normalizeReplyTimeoutMinutes(config.replyTimeoutMinutes) * 60_000
   }
 
   private async waitForReply(
@@ -1004,6 +1044,7 @@ export class Bridge {
     baseline: TranscriptSnapshot,
     sentAt: number,
     body: string,
+    timeoutMs: number,
     onProgress?: (
       basic: ProgressView,
       detail: ProgressView | null,
@@ -1011,7 +1052,7 @@ export class Bridge {
     ) => void,
     wantDetail = false
   ): Promise<{ text: string; basic: ProgressView; detail: ProgressView | null } | null> {
-    const deadline = this.now() + this.resolveReplyTimeoutMs()
+    const deadline = this.now() + timeoutMs
     let warned = false
     while (!this.stopped && this.now() < deadline) {
       // `listChats` only confirms the chat is still open; a failure here must
@@ -1040,7 +1081,7 @@ export class Bridge {
         // Only a detail card pays for `journal.read()`.
         let basic: ProgressView = { steps: [] }
         let detail: ProgressView | null = null
-        if (onProgress) {
+        if (onProgress && handoffEntryIndex(reply.entries, body) >= 0) {
           basic = progressView(reply.entries, 8, false)
           if (wantDetail) detail = this.progressFor(orcaChatId, reply.entries)
           onProgress(basic, detail, reply.state)
@@ -1163,8 +1204,9 @@ export class Bridge {
     return true
   }
 
-  private async notify(item: IncomingMessage, text: string, replyTo: boolean): Promise<void> {
-    const target = this.replyTarget(item, this.getConfig())
+  private async notify(item: IncomingMessage, config: BridgeConfig, text: string, replyTo: boolean): Promise<void> {
+    if (this.stopped) return
+    const target = this.replyTarget(item, config)
     if (!target.chatId) {
       this.log(NOTIFY.privateUnavailable)
       return

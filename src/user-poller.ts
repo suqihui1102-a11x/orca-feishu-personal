@@ -1,4 +1,4 @@
-import type { BridgeConfig, PersonalChatRule } from './config'
+import { STORAGE_KEYS, type BridgeConfig, type PersonalChatRule } from './config'
 import type { IncomingMessage } from './incoming'
 import type { LarkCli } from './lark-cli'
 import type { JsonStorage } from './mapping'
@@ -20,6 +20,7 @@ interface PollOptions {
 interface Cursor { start: number; at: number }
 
 export class UserPollSource {
+  private started = false
   private stopped = false
   private timer?: ReturnType<typeof setTimeout>
   private idle = 0
@@ -31,6 +32,8 @@ export class UserPollSource {
   }
 
   start() {
+    if (this.started || this.stopped) return
+    this.started = true
     const tick = async () => {
       const delay = await this.poll()
       if (!this.stopped) this.timer = setTimeout(tick, delay)
@@ -46,6 +49,7 @@ export class UserPollSource {
   async poll(): Promise<number> {
     const { config, status, storage, threads } = this.options
     const interval = config.personalPollIntervalSec * 1000
+    if (this.stopped) return interval
     let active = false
     let error: string | null = null
     const fail = (err: unknown) => {
@@ -53,37 +57,48 @@ export class UserPollSource {
     }
     try {
       const now = this.now()
-      const raw = await storage.get('personalCursors') as Record<string, Cursor> | null
+      const raw = await storage.get(STORAGE_KEYS.personalCursors) as Record<string, Cursor> | null
+      if (this.stopped) return interval
       const cursors: Record<string, Cursor> = {}
       const jobs: Array<() => Promise<void>> = []
       const recent = (await threads.all()).filter(s => s.appId === config.appId &&
-        s.ownerId === config.ownerOpenId &&
+        s.ownerId === config.ownerOpenId && s.replyAs !== 'owner-dm' && !!s.threadId &&
         s.lastActiveAt >= now - 86_400_000 && config.personalChats.some(r => r.chatId === s.chatId))
         .sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 20)
+      if (this.stopped) return interval
       for (const rule of config.personalChats) {
         const key = JSON.stringify([config.appId, config.ownerOpenId, rule.chatId, rule.chatType])
         const saved = raw?.[key]
         const isFirst = !(saved && Number.isFinite(saved.at) && Number.isFinite(saved.start))
-        // 首次启动的下界单独保存，并先将当前分钟内既有消息 seed 进已见集合，既不回放历史也不漏同分钟新消息。
-        const cursor = cursors[key] = isFirst ? { start: now, at: now } : { ...saved }
+        const cursor = isFirst ? { start: now, at: now } : { ...saved }
+        if (!isFirst) cursors[key] = cursor
         const floor = Math.max(cursor.start, now - 300_000)
         const since = Math.max(floor, cursor.at - 90_000)
-        jobs.push(async () => {
-          if (isFirst && this.options.seed) {
-            const initial = await this.options.cli.list(rule, now - 120_000)
-            await this.options.seed(initial.map(m => m.messageId))
-            return
-          }
-          const result = await this.read(rule, since)
-          if (!result.pending) cursor.at = now
+        const threadJobs = recent.filter(s => s.chatId === rule.chatId).map(session => async () => {
+          const result = await this.read(rule, Math.max(floor, session.createdAt), session)
           active ||= result.active
         })
-        for (const session of recent.filter(s => s.chatId === rule.chatId && s.replyAs !== 'owner-dm' && !!s.threadId)) {
+        if (isFirst && this.options.seed) {
+          const seed = this.options.seed
           jobs.push(async () => {
-            const result = await this.read(rule, Math.max(floor, session.createdAt), session)
-            active ||= result.active
+            const initial = await this.options.cli.list(rule, now - 120_000)
+            if (this.stopped) return
+            // 分钟级记录以首次列表中的同分钟 ID 去重，精确时间不能越过启动边界。
+            await seed(initial.filter(m => (m.minuteStart ?? m.createTime ?? Infinity) <= now)
+              .map(m => m.messageId))
+            if (this.stopped) return
+            cursors[key] = cursor
+            jobs.push(...threadJobs)
           })
+          continue
         }
+        jobs.push(async () => {
+          const result = await this.read(rule, since)
+          if (this.stopped) return
+          if (!result.pending) cursor.at = now
+          cursors[key] = cursor
+          active ||= result.active
+        }, ...threadJobs)
       }
       const worker = async () => {
         while (!this.stopped && error !== 'rate_limit') {
@@ -93,7 +108,9 @@ export class UserPollSource {
         }
       }
       await Promise.all([worker(), worker()])
-      if (!this.stopped) await storage.set('personalCursors', cursors)
+      if (!this.stopped && (raw || Object.keys(cursors).length)) {
+        await storage.set(STORAGE_KEYS.personalCursors, cursors)
+      }
     } catch (err) {
       fail(err)
     }
@@ -123,6 +140,7 @@ export class UserPollSource {
       if (mention) mention.isBot = true
       message.mentionedBot = !!mention
       const decision = await accept(message)
+      if (this.stopped) break
       if (decision.allowed) active = true
       else if (decision.reason === 'pending') pending = true
     }

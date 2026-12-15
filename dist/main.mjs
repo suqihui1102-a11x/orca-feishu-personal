@@ -8838,7 +8838,7 @@ var require_mime_types = __commonJS({
   "node_modules/mime-types/index.js"(exports) {
     "use strict";
     var db = require_mime_db();
-    var extname2 = __require("path").extname;
+    var extname = __require("path").extname;
     var EXTRACT_TYPE_REGEXP = /^\s*([^;\s]*)(?:;|\s|$)/;
     var TEXT_TYPE_REGEXP = /^text\//i;
     exports.charset = charset;
@@ -8892,7 +8892,7 @@ var require_mime_types = __commonJS({
       if (!path2 || typeof path2 !== "string") {
         return false;
       }
-      var extension2 = extname2("x." + path2).toLowerCase().substr(1);
+      var extension2 = extname("x." + path2).toLowerCase().substr(1);
       if (!extension2) {
         return false;
       }
@@ -101459,6 +101459,7 @@ var require_lib3 = __commonJS({
 });
 
 // src/incoming.ts
+var CHANNEL_SAFETY = { batch: { text: { maxMessages: 1 } } };
 function fromChannel(message, chatName) {
   const {
     messageId,
@@ -101540,9 +101541,10 @@ var execute = (args, stdin) => new Promise((resolve, reject) => {
   child.stdin?.end(stdin);
 });
 function timestamp(value) {
-  const n = Number(value);
-  if (Number.isFinite(n)) return { ms: n < 1e12 ? n * 1e3 : n, minuteOnly: false };
   const text = String(value).trim();
+  if (!text) return { ms: NaN, minuteOnly: false };
+  const n = Number(text);
+  if (Number.isFinite(n)) return { ms: n < 1e12 ? n * 1e3 : n, minuteOnly: false };
   const minuteOnly = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(text);
   return { ms: Date.parse(minuteOnly ? text.replace(" ", "T") : text), minuteOnly };
 }
@@ -101608,6 +101610,7 @@ var LarkCli = class {
           threadId: row.thread_id,
           parentId: row.parent_id || row.reply_to,
           createTime,
+          ...parsed.minuteOnly ? { minuteStart: parsed.ms } : {},
           rawContentType: row.msg_type,
           content: typeof row.content === "string" ? row.content : "",
           mentions: row.mentions?.map((m) => ({
@@ -101636,8 +101639,13 @@ var LarkCli = class {
       "--format",
       "json"
     ]);
-    return (data.messages ?? []).filter((m) => m.message_id === id).map((m) => ({
-      message_id: id,
+    const rows = data.messages ?? [];
+    const parent = rows.find((m) => m.message_id === id);
+    const merged = parent ? parent.msg_type === "merge_forward" : rows.some((m) => m.upper_message_id === id);
+    return rows.filter((m) => merged || m.message_id === id).map((m) => ({
+      message_id: m.message_id,
+      upper_message_id: m.upper_message_id,
+      create_time: m.create_time,
       msg_type: m.msg_type,
       sender: m.sender,
       deleted: m.deleted,
@@ -101672,6 +101680,215 @@ var LarkCli = class {
   }
 };
 
+// src/text.ts
+var LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+var ZWNJ = String.fromCharCode(8204);
+var ZWJ = String.fromCharCode(8205);
+var INLINE_UNRENDERABLE_RUN = new RegExp(
+  String.raw`(?:[\s\p{Cc}\p{Zl}\p{Zp}]|(?!(?:${ZWNJ}|${ZWJ}))\p{Cf})+`,
+  "gu"
+);
+function collapseInlineUnrenderable(value) {
+  return value.replace(LONE_SURROGATE, "").replace(INLINE_UNRENDERABLE_RUN, " ");
+}
+var HANDOFF_CONTROLS = /[\u0000-\u0008\u000B-\u001F\u007F\u0080-\u009F]/g;
+var HANDOFF_FORMAT = new RegExp(
+  String.raw`(?!(?:${ZWNJ}|${ZWJ}))\p{Cf}`,
+  "gu"
+);
+var LINE_SEPARATORS = new RegExp(
+  `[${String.fromCharCode(8232)}${String.fromCharCode(8233)}]`,
+  "g"
+);
+function sanitizeHandoffText(value) {
+  return value.replace(LONE_SURROGATE, "").replace(HANDOFF_CONTROLS, "").replace(HANDOFF_FORMAT, "").replace(LINE_SEPARATORS, "\n");
+}
+
+// src/refused.ts
+var REFUSED_WINDOW_MS = 6e4;
+var REFUSED_ID_MAX_LENGTH = 128;
+var MAX_TRACKED_CONVERSATIONS = 500;
+function normalizeRefusedValue(input, at) {
+  if (input.kind !== "dm" && input.kind !== "group" && input.kind !== "group-sender") return null;
+  const id = typeof input.id === "string" ? collapseInlineUnrenderable(input.id).trim().slice(0, REFUSED_ID_MAX_LENGTH) : "";
+  if (!id) return null;
+  return { kind: input.kind, id, at: Number.isFinite(at) ? at : 0 };
+}
+var RefusedRecorder = class {
+  writeValue;
+  notify;
+  now;
+  windowMs;
+  lastWriteAt = /* @__PURE__ */ new Map();
+  last;
+  constructor(options) {
+    this.writeValue = options.write;
+    this.notify = options.notify;
+    this.now = options.now ?? Date.now;
+    this.windowMs = typeof options.windowMs === "number" && options.windowMs >= 0 ? options.windowMs : REFUSED_WINDOW_MS;
+    this.last = options.initial ?? null;
+  }
+  /** The last accepted refusal, for the status view. */
+  get current() {
+    return this.last;
+  }
+  /** Returns true when this refusal was accepted for storage/notification. */
+  async record(input) {
+    const now = this.now();
+    const value = normalizeRefusedValue(input, now);
+    if (!value) return false;
+    const key = `${value.kind}:${value.id}`;
+    const previous = this.lastWriteAt.get(key);
+    if (previous !== void 0 && now >= previous && now - previous < this.windowMs) {
+      return false;
+    }
+    this.lastWriteAt.set(key, now);
+    this.prune(now);
+    this.last = value;
+    try {
+      await this.writeValue(value);
+    } catch {
+    }
+    try {
+      this.notify?.(value);
+    } catch {
+    }
+    return true;
+  }
+  /** Drops expired entries, then the oldest ones if still over the cap. */
+  prune(now) {
+    for (const [key, at] of this.lastWriteAt) {
+      if (now - at >= this.windowMs) this.lastWriteAt.delete(key);
+    }
+    if (this.lastWriteAt.size <= MAX_TRACKED_CONVERSATIONS) return;
+    const oldest = [...this.lastWriteAt.entries()].sort((a, b) => a[1] - b[1]).slice(0, this.lastWriteAt.size - MAX_TRACKED_CONVERSATIONS);
+    for (const [key] of oldest) this.lastWriteAt.delete(key);
+  }
+};
+
+// src/config.ts
+var STORAGE_KEYS = {
+  config: "config",
+  mappings: "mappings",
+  lastRefused: "lastRefused",
+  messageState: "messageState",
+  threadSessions: "threadSessions",
+  personalCursors: "personalCursors"
+};
+var SECRET_KEY = "appSecret";
+function shouldReconnectOnSave(input) {
+  return input.hasChannel && input.previousAppId !== input.nextAppId && input.skipReconnect !== true;
+}
+var REPLY_TIMEOUT_MINUTES = { min: 1, max: 60, default: 2 };
+var MAX_ROUTABLE_BOTS = 20;
+function normalizeReplyTimeoutMinutes(value) {
+  let parsed;
+  if (typeof value === "number") {
+    parsed = value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    parsed = Number(value);
+  } else {
+    return REPLY_TIMEOUT_MINUTES.default;
+  }
+  if (!Number.isFinite(parsed)) return REPLY_TIMEOUT_MINUTES.default;
+  const whole = Math.trunc(parsed);
+  return Math.min(REPLY_TIMEOUT_MINUTES.max, Math.max(REPLY_TIMEOUT_MINUTES.min, whole));
+}
+var DEFAULT_CONFIG = {
+  appId: "",
+  domain: "feishu",
+  botName: "",
+  dmAllowlist: [],
+  groupsEnabled: false,
+  groupAllowlist: [],
+  groupSenderAllowlist: [],
+  groupReplyMode: "in-place",
+  ownerOpenId: "",
+  personalSelfAtEnabled: false,
+  personalPollIntervalSec: 8,
+  personalChats: [],
+  routableBots: [],
+  onItReaction: true,
+  showProgress: false,
+  replyTimeoutMinutes: REPLY_TIMEOUT_MINUTES.default
+};
+function normalizeStringList(raw) {
+  if (typeof raw === "string") return normalizeStringList([raw]);
+  if (!Array.isArray(raw)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    for (const line of item.split(/\r?\n/)) {
+      const value = line.trim();
+      if (!value || value.startsWith("#")) continue;
+      if (seen.has(value)) continue;
+      seen.add(value);
+      out.push(value);
+    }
+  }
+  return out;
+}
+function asString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+function normalizeConfig(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...DEFAULT_CONFIG };
+  const value = raw;
+  const personalChats = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const rule of Array.isArray(value.personalChats) ? value.personalChats : []) {
+    const chatId = asString(rule?.chatId);
+    if (!/^oc_[a-zA-Z0-9_-]+$/.test(chatId) || seen.has(chatId) || !["group", "p2p"].includes(rule.chatType) || !["bot", "owner-dm", "user"].includes(rule.replyAs) || rule.followUp !== void 0 && !["owner", "explicit"].includes(rule.followUp)) continue;
+    seen.add(chatId);
+    const entry = {
+      chatId,
+      chatType: rule.chatType,
+      replyAs: rule.replyAs,
+      followUp: rule.followUp ?? "owner"
+    };
+    if (rule.chatType === "p2p" && asString(rule.p2pPrefix)) entry.p2pPrefix = rule.p2pPrefix;
+    personalChats.push(entry);
+  }
+  const interval = value.personalPollIntervalSec;
+  return {
+    ownerOpenId: asString(value.ownerOpenId),
+    personalSelfAtEnabled: value.personalSelfAtEnabled === true,
+    personalPollIntervalSec: typeof interval === "number" && Number.isFinite(interval) ? Math.max(5, Math.min(120, Math.trunc(interval))) : 8,
+    personalChats,
+    appId: asString(value.appId),
+    // Only the international brand is distinct; missing or damaged means Feishu.
+    domain: value.domain === "lark" ? "lark" : "feishu",
+    botName: asString(value.botName),
+    dmAllowlist: normalizeStringList(value.dmAllowlist),
+    groupsEnabled: value.groupsEnabled === true,
+    groupAllowlist: normalizeStringList(value.groupAllowlist),
+    // An absent or empty list is strict: groups then accept nobody. Keeping
+    // the value (rather than inserting the owner implicitly here) preserves
+    // what the panel shows; QR onboarding adds the scanning owner explicitly.
+    groupSenderAllowlist: normalizeStringList(value.groupSenderAllowlist),
+    groupReplyMode: value.groupReplyMode === "owner-dm" || value.groupReplyMode === "thread" ? value.groupReplyMode : "in-place",
+    routableBots: normalizeStringList(value.routableBots).slice(0, MAX_ROUTABLE_BOTS),
+    // On by default. Only an explicit `false` turns the reaction off; an older
+    // config (field absent) gets the new default, and a damaged value stays on.
+    onItReaction: value.onItReaction !== false,
+    // Opt-in only: an older config without the field, or a damaged value,
+    // stays off rather than silently enabling rich progress cards.
+    showProgress: value.showProgress === true,
+    // Missing or damaged means the 2-minute default, clamped to 1–60.
+    replyTimeoutMinutes: normalizeReplyTimeoutMinutes(value.replyTimeoutMinutes)
+  };
+}
+function normalizeRefused(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const value = raw;
+  const kind = value.kind;
+  const id = typeof value.id === "string" ? collapseInlineUnrenderable(value.id).trim().slice(0, REFUSED_ID_MAX_LENGTH) : "";
+  const at = typeof value.at === "number" && Number.isFinite(value.at) ? value.at : 0;
+  if (kind !== "dm" && kind !== "group" && kind !== "group-sender" || !id) return null;
+  return { kind, id, at };
+}
+
 // src/user-poller.ts
 var UserPollSource = class {
   constructor(options) {
@@ -101679,12 +101896,15 @@ var UserPollSource = class {
     this.now = options.now ?? Date.now;
   }
   options;
+  started = false;
   stopped = false;
   timer;
   idle = 0;
   backoff = 0;
   now;
   start() {
+    if (this.started || this.stopped) return;
+    this.started = true;
     const tick = async () => {
       const delay = await this.poll();
       if (!this.stopped) this.timer = setTimeout(tick, delay);
@@ -101698,6 +101918,7 @@ var UserPollSource = class {
   async poll() {
     const { config, status, storage, threads } = this.options;
     const interval = config.personalPollIntervalSec * 1e3;
+    if (this.stopped) return interval;
     let active = false;
     let error = null;
     const fail = (err) => {
@@ -101705,33 +101926,43 @@ var UserPollSource = class {
     };
     try {
       const now = this.now();
-      const raw = await storage.get("personalCursors");
+      const raw = await storage.get(STORAGE_KEYS.personalCursors);
+      if (this.stopped) return interval;
       const cursors = {};
       const jobs = [];
-      const recent = (await threads.all()).filter((s) => s.appId === config.appId && s.ownerId === config.ownerOpenId && s.lastActiveAt >= now - 864e5 && config.personalChats.some((r) => r.chatId === s.chatId)).sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 20);
+      const recent = (await threads.all()).filter((s) => s.appId === config.appId && s.ownerId === config.ownerOpenId && s.replyAs !== "owner-dm" && !!s.threadId && s.lastActiveAt >= now - 864e5 && config.personalChats.some((r) => r.chatId === s.chatId)).sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 20);
+      if (this.stopped) return interval;
       for (const rule of config.personalChats) {
         const key = JSON.stringify([config.appId, config.ownerOpenId, rule.chatId, rule.chatType]);
         const saved = raw?.[key];
         const isFirst = !(saved && Number.isFinite(saved.at) && Number.isFinite(saved.start));
-        const cursor = cursors[key] = isFirst ? { start: now, at: now } : { ...saved };
+        const cursor = isFirst ? { start: now, at: now } : { ...saved };
+        if (!isFirst) cursors[key] = cursor;
         const floor = Math.max(cursor.start, now - 3e5);
         const since = Math.max(floor, cursor.at - 9e4);
-        jobs.push(async () => {
-          if (isFirst && this.options.seed) {
-            const initial = await this.options.cli.list(rule, now - 12e4);
-            await this.options.seed(initial.map((m) => m.messageId));
-            return;
-          }
-          const result = await this.read(rule, since);
-          if (!result.pending) cursor.at = now;
+        const threadJobs = recent.filter((s) => s.chatId === rule.chatId).map((session) => async () => {
+          const result = await this.read(rule, Math.max(floor, session.createdAt), session);
           active ||= result.active;
         });
-        for (const session of recent.filter((s) => s.chatId === rule.chatId && s.replyAs !== "owner-dm" && !!s.threadId)) {
+        if (isFirst && this.options.seed) {
+          const seed = this.options.seed;
           jobs.push(async () => {
-            const result = await this.read(rule, Math.max(floor, session.createdAt), session);
-            active ||= result.active;
+            const initial = await this.options.cli.list(rule, now - 12e4);
+            if (this.stopped) return;
+            await seed(initial.filter((m) => (m.minuteStart ?? m.createTime ?? Infinity) <= now).map((m) => m.messageId));
+            if (this.stopped) return;
+            cursors[key] = cursor;
+            jobs.push(...threadJobs);
           });
+          continue;
         }
+        jobs.push(async () => {
+          const result = await this.read(rule, since);
+          if (this.stopped) return;
+          if (!result.pending) cursor.at = now;
+          cursors[key] = cursor;
+          active ||= result.active;
+        }, ...threadJobs);
       }
       const worker = async () => {
         while (!this.stopped && error !== "rate_limit") {
@@ -101745,7 +101976,9 @@ var UserPollSource = class {
         }
       };
       await Promise.all([worker(), worker()]);
-      if (!this.stopped) await storage.set("personalCursors", cursors);
+      if (!this.stopped && (raw || Object.keys(cursors).length)) {
+        await storage.set(STORAGE_KEYS.personalCursors, cursors);
+      }
     } catch (err) {
       fail(err);
     }
@@ -101772,6 +102005,7 @@ var UserPollSource = class {
       if (mention) mention.isBot = true;
       message.mentionedBot = !!mention;
       const decision = await accept(message);
+      if (this.stopped) break;
       if (decision.allowed) active = true;
       else if (decision.reason === "pending") pending = true;
     }
@@ -102634,7 +102868,7 @@ function asDict(v) {
 function asArray(v) {
   return Array.isArray(v) ? v.filter((x) => asDict(x) !== void 0) : [];
 }
-function asString(v) {
+function asString2(v) {
   return typeof v === "string" && v.length > 0 ? v : void 0;
 }
 function asNumber(v) {
@@ -102778,7 +103012,7 @@ var CONTEXT_TYPE_BY_NAME = /* @__PURE__ */ new Map([
 ]);
 function readPushActivities(payload) {
   const envelope = payload;
-  const envelopeId = asString(envelope?.event_id);
+  const envelopeId = asString2(envelope?.event_id);
   return asArray(envelope?.meeting_activity_items).map((activity, index) => {
     const parsed = toRawActivity(activity);
     return {
@@ -102791,18 +103025,18 @@ function readPollActivities(data) {
   return asArray(data?.events).map((event) => {
     return {
       ...toRawActivity(asDict(event.payload) ?? {}),
-      eventId: asString(event.event_id)
+      eventId: asString2(event.event_id)
     };
   });
 }
 function toRawActivity(carrier) {
-  const activityType = asString(carrier.activity_event_type) ?? "";
+  const activityType = asString2(carrier.activity_event_type) ?? "";
   const field = ITEMS_FIELD.get(activityType);
   return {
-    meetingId: asString(asDict(carrier.meeting)?.id),
+    meetingId: asString2(asDict(carrier.meeting)?.id),
     activityType,
     items: field ? asArray(carrier[field] ?? asDict(carrier.payload)?.[field]) : [],
-    eventId: asString(carrier.event_id)
+    eventId: asString2(carrier.event_id)
   };
 }
 function normalizeActivity(activity, ctx) {
@@ -102842,17 +103076,17 @@ function buildEvent(name, activityType, item, ctx) {
     case "transcript":
       return {
         ...base,
-        text: asString(item.text) ?? "",
-        sentenceId: asString(item.sentence_id),
-        language: asString(item.language),
+        text: asString2(item.text) ?? "",
+        sentenceId: asString2(item.sentence_id),
+        language: asString2(item.language),
         startMs: asMs(item.start_time_ms),
         endMs: asMs(item.end_time_ms)
       };
     case "chat":
       return {
         ...base,
-        content: asString(item.content) ?? "",
-        messageId: asString(item.message_id),
+        content: asString2(item.content) ?? "",
+        messageId: asString2(item.message_id),
         messageType: asNumber(item.message_type),
         sendTime: asMs(item.send_time)
       };
@@ -102868,7 +103102,7 @@ function buildEvent(name, activityType, item, ctx) {
       return {
         ...base,
         action: activityType === "magic_share_ended" ? "ended" : "started",
-        shareId: asString(item.share_id),
+        shareId: asString2(item.share_id),
         doc: readDoc(item.share_doc),
         time: asMs(item.time)
       };
@@ -102879,7 +103113,7 @@ function buildEvent(name, activityType, item, ctx) {
   }
 }
 function buildDocumentContext(base, item) {
-  const declared = asString(item.context_type);
+  const declared = asString2(item.context_type);
   const commentFocus = asDict(item.comment_focus);
   const sectionLocation = asDict(item.section_location);
   const elementPreview = asDict(item.element_preview);
@@ -102892,24 +103126,24 @@ function buildDocumentContext(base, item) {
   const shared = {
     ...base,
     contextType,
-    shareId: asString(item.share_id),
+    shareId: asString2(item.share_id),
     doc: readDoc(item.share_doc),
     time: asMs(item.time)
   };
   if (contextType === "commentFocus") shared.commentFocus = {
-    commentId: asString(commentFocus?.comment_id),
+    commentId: asString2(commentFocus?.comment_id),
     focused: asBoolean(commentFocus?.focused)
   };
   else if (contextType === "sectionLocation") shared.sectionLocation = {
-    title: asString(sectionLocation?.title),
+    title: asString2(sectionLocation?.title),
     level: asNumber(sectionLocation?.level),
     parentTitles: asStringArray(sectionLocation?.parent_titles)
   };
   else shared.elementPreview = {
-    action: asString(elementPreview?.action),
-    elementType: asString(elementPreview?.element_type),
-    elementToken: asString(elementPreview?.element_token),
-    blockId: asString(elementPreview?.block_id)
+    action: asString2(elementPreview?.action),
+    elementType: asString2(elementPreview?.element_type),
+    elementToken: asString2(elementPreview?.element_token),
+    blockId: asString2(elementPreview?.block_id)
   };
   return shared;
 }
@@ -102925,15 +103159,15 @@ function readActor(item) {
   const raw = asDict(item.speaker) ?? asDict(item.operator) ?? asDict(item.participant) ?? {};
   return {
     id: readActorId(raw),
-    name: asString(raw.user_name) ?? asString(raw.name),
+    name: asString2(raw.user_name) ?? asString2(raw.name),
     userType: asNumber(raw.user_type),
     userRole: asNumber(raw.user_role)
   };
 }
 function readActorId(raw) {
   const nested = asDict(raw.id);
-  if (nested) return asString(nested.open_id) ?? asString(nested.user_id) ?? asString(nested.union_id) ?? "";
-  return asString(raw.id) ?? asString(raw.open_id) ?? asString(raw.user_id) ?? asString(raw.union_id) ?? "";
+  if (nested) return asString2(nested.open_id) ?? asString2(nested.user_id) ?? asString2(nested.union_id) ?? "";
+  return asString2(raw.id) ?? asString2(raw.open_id) ?? asString2(raw.user_id) ?? asString2(raw.union_id) ?? "";
 }
 function isSelfEcho(actor, ctx) {
   if (ctx.mode === "uat") return false;
@@ -102944,8 +103178,8 @@ function readDoc(value) {
   const doc = asDict(value);
   if (!doc) return void 0;
   return {
-    url: asString(doc.url),
-    title: asString(doc.title)
+    url: asString2(doc.url),
+    title: asString2(doc.title)
   };
 }
 var NAMESPACE = "channel:meeting:seen";
@@ -103959,7 +104193,7 @@ var MeetingChannel = class {
       }),
       "vc.bot.meeting_activity_v1": (raw) => this.guard(() => this.registry.route(raw)),
       "vc.bot.meeting_ended_v1": (raw) => this.guard(async () => {
-        const meetingId = asString(readMeeting(raw)?.id);
+        const meetingId = asString2(readMeeting(raw)?.id);
         await this.registry.get(meetingId ?? "")?.endedByPlatform();
       })
     };
@@ -104041,12 +104275,12 @@ function toInvitedEvent(raw, includeRaw) {
   const event = asDict(raw) ?? {};
   const meeting = readMeeting(raw);
   return {
-    meetingNo: asString(meeting?.meeting_no) ?? "",
-    meetingId: asString(meeting?.id),
-    topic: asString(meeting?.topic),
+    meetingNo: asString2(meeting?.meeting_no) ?? "",
+    meetingId: asString2(meeting?.id),
+    topic: asString2(meeting?.topic),
     inviter: readActor({ operator: event.inviter }),
     bot: readActor({ operator: event.bot }),
-    callId: asString(event.call_id),
+    callId: asString2(event.call_id),
     inviteTime: asMs(event.invite_time),
     ...includeRaw ? { raw } : {}
   };
@@ -107828,9 +108062,9 @@ var ThreadSessions = class {
   }
   storage;
   async all() {
-    const rows = await this.storage.get("threadSessions");
+    const rows = await this.storage.get(STORAGE_KEYS.threadSessions);
     if (!Array.isArray(rows)) return [];
-    return rows.filter((s) => s?.rootMessageId && s.chatId && s.ownerId && ["user", "bot", "owner-dm"].includes(s.replyAs) && ["active", "paused"].includes(s.status));
+    return rows.filter((s) => typeof s?.appId === "string" && typeof s.botName === "string" && typeof s.rootMessageId === "string" && s.rootMessageId && typeof s.chatId === "string" && s.chatId && typeof s.ownerId === "string" && s.ownerId && typeof s.personal === "boolean" && (s.threadId === void 0 || typeof s.threadId === "string") && (s.orcaChatId === null || typeof s.orcaChatId === "string") && Number.isFinite(s.createdAt) && Number.isFinite(s.lastActiveAt) && ["user", "bot", "owner-dm"].includes(s.replyAs) && ["active", "paused"].includes(s.status));
   }
   async find(appId, chatId, root, threadId) {
     const rows = (await this.all()).filter((s) => s.appId === appId && s.chatId === chatId);
@@ -107853,7 +108087,7 @@ var ThreadSessions = class {
       if (updated.threadId && rest.some((row) => row.appId === updated.appId && row.chatId === updated.chatId && row.threadId === updated.threadId)) {
         throw new Error("\u8BDD\u9898\u5DF2\u6709\u5176\u4ED6\u7ED1\u5B9A");
       }
-      await this.storage.set("threadSessions", [updated, ...rest].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 500));
+      await this.storage.set(STORAGE_KEYS.threadSessions, [updated, ...rest].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 500));
       return updated;
     });
     this.tail = run.then(() => {
@@ -107901,7 +108135,7 @@ var Delivery = class {
             );
           } catch (error) {
             const reason = error instanceof Error ? error.message : "\u672C\u4EBA\u8BDD\u9898\u56DE\u590D\u5931\u8D25";
-            this.ports.onUserError?.(reason.includes("missing_scope") ? "missing_scope im:message.send_as_user" : reason);
+            this.ports.onUserError?.(/^missing_scope\s*$/.test(reason) ? "missing_scope im:message.send_as_user" : reason);
             throw error;
           }
         } else {
@@ -107937,7 +108171,11 @@ var Delivery = class {
       }
       return receipt;
     } finally {
-      await mappings.messages.finish(uuid, receipt.messageId, chunks);
+      try {
+        await mappings.messages.finish(uuid, receipt.messageId, chunks);
+      } catch (error) {
+        this.ports.log("\u4FDD\u5B58\u6295\u9012\u56DE\u6267\u5931\u8D25\uFF1A" + (error instanceof Error ? error.message : "\u5B58\u50A8\u5F02\u5E38"));
+      }
     }
   }
 };
@@ -107988,6 +108226,7 @@ function safeCut(text, room) {
   return Math.max(1, cut);
 }
 function chunkText(input, limit = 4e3) {
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError("\u5206\u6BB5\u957F\u5EA6\u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
   const text = input.replace(/\r\n?/g, "\n");
   if (!text.trim()) return [];
   if (text.length <= limit) return [text];
@@ -108005,34 +108244,23 @@ function chunkText(input, limit = 4e3) {
   for (const line of lines) {
     const fenceMatch = fenceAt(line);
     const closing = fence !== null && fenceMatch !== null && fenceMatch.marker === fence.marker;
-    const reserve = fence && !closing ? 4 : 0;
+    const opening = !fence && fenceMatch && line.length + closeFence().length + 2 <= limit;
+    const reserve = opening || fence && !closing ? closeFence().length : 0;
     if (current && current.length + line.length + reserve > limit) {
       flush(true);
+      if (fence && closing && openFence(fence).length + line.length > limit) fence = null;
       if (fence) current = openFence(fence);
     }
-    if (line.length + reserve > limit) {
-      let rest = line;
-      while (rest.length > 0) {
-        const room = limit - current.length - (fence && !closing ? 4 : 0);
-        if (room <= 0) {
-          flush(true);
-          if (fence) current = openFence(fence);
-          continue;
-        }
-        if (rest.length <= room) {
-          current += rest;
-          break;
-        }
-        const cut = safeCut(rest, room);
-        current += rest.slice(0, cut);
-        flush(true);
-        rest = rest.slice(cut);
-        if (fence) current = openFence(fence);
-      }
-    } else {
-      current += line;
+    let rest = line;
+    while (current.length + rest.length + reserve > limit) {
+      const cut = safeCut(rest, limit - current.length - reserve);
+      current += rest.slice(0, cut);
+      flush(true);
+      rest = rest.slice(cut);
+      if (fence) current = openFence(fence);
     }
-    if (fenceMatch && !closing && fence === null) {
+    current += rest;
+    if (opening) {
       fence = { marker: fenceMatch.marker, info: fenceMatch.info };
     } else if (closing) {
       fence = null;
@@ -108042,30 +108270,6 @@ function chunkText(input, limit = 4e3) {
   const nonEmpty = parts.filter((part) => part.length > 0);
   if (nonEmpty.length <= 1) return nonEmpty.length ? nonEmpty : [text];
   return nonEmpty.map((part, index) => `(${index + 1}/${nonEmpty.length}) ${part}`);
-}
-
-// src/text.ts
-var LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-var ZWNJ = String.fromCharCode(8204);
-var ZWJ = String.fromCharCode(8205);
-var INLINE_UNRENDERABLE_RUN = new RegExp(
-  String.raw`(?:[\s\p{Cc}\p{Zl}\p{Zp}]|(?!(?:${ZWNJ}|${ZWJ}))\p{Cf})+`,
-  "gu"
-);
-function collapseInlineUnrenderable(value) {
-  return value.replace(LONE_SURROGATE, "").replace(INLINE_UNRENDERABLE_RUN, " ");
-}
-var HANDOFF_CONTROLS = /[\u0000-\u0008\u000B-\u001F\u007F\u0080-\u009F]/g;
-var HANDOFF_FORMAT = new RegExp(
-  String.raw`(?!(?:${ZWNJ}|${ZWJ}))\p{Cf}`,
-  "gu"
-);
-var LINE_SEPARATORS = new RegExp(
-  `[${String.fromCharCode(8232)}${String.fromCharCode(8233)}]`,
-  "g"
-);
-function sanitizeHandoffText(value) {
-  return value.replace(LONE_SURROGATE, "").replace(HANDOFF_CONTROLS, "").replace(HANDOFF_FORMAT, "").replace(LINE_SEPARATORS, "\n");
 }
 
 // src/dedup.ts
@@ -108232,7 +108436,7 @@ import { execFile as execFile2, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { unlink, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 var OrcaCliError = class extends Error {
   constructor(code, message) {
@@ -108342,7 +108546,7 @@ function parseEnvelope(stdout) {
 function asArray2(value) {
   return Array.isArray(value) ? value : [];
 }
-function asString2(value) {
+function asString3(value) {
   return typeof value === "string" ? value : "";
 }
 function asNullableNumber(value) {
@@ -108351,7 +108555,7 @@ function asNullableNumber(value) {
 function toBotChat(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const value = raw;
-  const id = asString2(value.id);
+  const id = asString3(value.id);
   if (!id) return null;
   return {
     id,
@@ -108396,13 +108600,13 @@ var OrcaCli = class {
     return asArray2(record.bots).flatMap((raw) => {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
       const value = raw;
-      const name = asString2(value.name);
+      const name = asString3(value.name);
       if (!name) return [];
       return [
         {
-          id: asString2(value.id),
+          id: asString3(value.id),
           name,
-          agent: asString2(value.agent),
+          agent: asString3(value.agent),
           paused: value.paused === true
         }
       ];
@@ -108477,7 +108681,7 @@ var OrcaCli = class {
     const envelope = parseEnvelope(result.stdout);
     if (envelope?.ok === true) return envelope.result;
     if (envelope?.ok === false) {
-      const code = asString2(envelope.error?.code) || "cli_error";
+      const code = asString3(envelope.error?.code) || "cli_error";
       const message = sanitizeCliText(envelope.error?.message) || `orca \u9000\u51FA\u7801 ${result.code}`;
       throw new OrcaCliError(code, message);
     }
@@ -108677,189 +108881,6 @@ function progressView(entries, maxSteps = 8, detail = true) {
   if (pending) view.pending = pending;
   if (error) view.error = error;
   return view;
-}
-
-// src/refused.ts
-var REFUSED_WINDOW_MS = 6e4;
-var REFUSED_ID_MAX_LENGTH = 128;
-var MAX_TRACKED_CONVERSATIONS = 500;
-function normalizeRefusedValue(input, at) {
-  if (input.kind !== "dm" && input.kind !== "group" && input.kind !== "group-sender") return null;
-  const id = typeof input.id === "string" ? collapseInlineUnrenderable(input.id).trim().slice(0, REFUSED_ID_MAX_LENGTH) : "";
-  if (!id) return null;
-  return { kind: input.kind, id, at: Number.isFinite(at) ? at : 0 };
-}
-var RefusedRecorder = class {
-  writeValue;
-  notify;
-  now;
-  windowMs;
-  lastWriteAt = /* @__PURE__ */ new Map();
-  last;
-  constructor(options) {
-    this.writeValue = options.write;
-    this.notify = options.notify;
-    this.now = options.now ?? Date.now;
-    this.windowMs = typeof options.windowMs === "number" && options.windowMs >= 0 ? options.windowMs : REFUSED_WINDOW_MS;
-    this.last = options.initial ?? null;
-  }
-  /** The last accepted refusal, for the status view. */
-  get current() {
-    return this.last;
-  }
-  /** Returns true when this refusal was accepted for storage/notification. */
-  async record(input) {
-    const now = this.now();
-    const value = normalizeRefusedValue(input, now);
-    if (!value) return false;
-    const key = `${value.kind}:${value.id}`;
-    const previous = this.lastWriteAt.get(key);
-    if (previous !== void 0 && now >= previous && now - previous < this.windowMs) {
-      return false;
-    }
-    this.lastWriteAt.set(key, now);
-    this.prune(now);
-    this.last = value;
-    try {
-      await this.writeValue(value);
-    } catch {
-    }
-    try {
-      this.notify?.(value);
-    } catch {
-    }
-    return true;
-  }
-  /** Drops expired entries, then the oldest ones if still over the cap. */
-  prune(now) {
-    for (const [key, at] of this.lastWriteAt) {
-      if (now - at >= this.windowMs) this.lastWriteAt.delete(key);
-    }
-    if (this.lastWriteAt.size <= MAX_TRACKED_CONVERSATIONS) return;
-    const oldest = [...this.lastWriteAt.entries()].sort((a, b) => a[1] - b[1]).slice(0, this.lastWriteAt.size - MAX_TRACKED_CONVERSATIONS);
-    for (const [key] of oldest) this.lastWriteAt.delete(key);
-  }
-};
-
-// src/config.ts
-var STORAGE_KEYS = {
-  config: "config",
-  mappings: "mappings",
-  lastRefused: "lastRefused",
-  lastStatus: "lastStatus"
-};
-var SECRET_KEY = "appSecret";
-function shouldReconnectOnSave(input) {
-  return input.hasChannel && input.previousAppId !== input.nextAppId && input.skipReconnect !== true;
-}
-var REPLY_TIMEOUT_MINUTES = { min: 1, max: 60, default: 2 };
-var MAX_ROUTABLE_BOTS = 20;
-function normalizeReplyTimeoutMinutes(value) {
-  let parsed;
-  if (typeof value === "number") {
-    parsed = value;
-  } else if (typeof value === "string" && value.trim() !== "") {
-    parsed = Number(value);
-  } else {
-    return REPLY_TIMEOUT_MINUTES.default;
-  }
-  if (!Number.isFinite(parsed)) return REPLY_TIMEOUT_MINUTES.default;
-  const whole = Math.trunc(parsed);
-  return Math.min(REPLY_TIMEOUT_MINUTES.max, Math.max(REPLY_TIMEOUT_MINUTES.min, whole));
-}
-var DEFAULT_CONFIG = {
-  appId: "",
-  domain: "feishu",
-  botName: "",
-  dmAllowlist: [],
-  groupsEnabled: false,
-  groupAllowlist: [],
-  groupSenderAllowlist: [],
-  groupReplyMode: "in-place",
-  ownerOpenId: "",
-  personalSelfAtEnabled: false,
-  personalPollIntervalSec: 8,
-  personalChats: [],
-  routableBots: [],
-  onItReaction: true,
-  showProgress: false,
-  replyTimeoutMinutes: REPLY_TIMEOUT_MINUTES.default
-};
-function normalizeStringList(raw) {
-  if (typeof raw === "string") return normalizeStringList([raw]);
-  if (!Array.isArray(raw)) return [];
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const item of raw) {
-    if (typeof item !== "string") continue;
-    for (const line of item.split(/\r?\n/)) {
-      const value = line.trim();
-      if (!value || value.startsWith("#")) continue;
-      if (seen.has(value)) continue;
-      seen.add(value);
-      out.push(value);
-    }
-  }
-  return out;
-}
-function asString3(value) {
-  return typeof value === "string" ? value.trim() : "";
-}
-function normalizeConfig(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...DEFAULT_CONFIG };
-  const value = raw;
-  const personalChats = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const rule of Array.isArray(value.personalChats) ? value.personalChats : []) {
-    const chatId = asString3(rule?.chatId);
-    if (!/^oc_[a-zA-Z0-9_-]+$/.test(chatId) || seen.has(chatId) || !["group", "p2p"].includes(rule.chatType) || !["bot", "owner-dm", "user"].includes(rule.replyAs) || rule.followUp !== void 0 && !["owner", "explicit"].includes(rule.followUp)) continue;
-    seen.add(chatId);
-    const entry = {
-      chatId,
-      chatType: rule.chatType,
-      replyAs: rule.replyAs,
-      followUp: rule.followUp ?? "owner"
-    };
-    if (rule.chatType === "p2p" && asString3(rule.p2pPrefix)) entry.p2pPrefix = rule.p2pPrefix;
-    personalChats.push(entry);
-  }
-  const interval = value.personalPollIntervalSec;
-  return {
-    ownerOpenId: asString3(value.ownerOpenId),
-    personalSelfAtEnabled: value.personalSelfAtEnabled === true,
-    personalPollIntervalSec: typeof interval === "number" && Number.isFinite(interval) ? Math.max(5, Math.min(120, Math.trunc(interval))) : 8,
-    personalChats,
-    appId: asString3(value.appId),
-    // Only the international brand is distinct; missing or damaged means Feishu.
-    domain: value.domain === "lark" ? "lark" : "feishu",
-    botName: asString3(value.botName),
-    dmAllowlist: normalizeStringList(value.dmAllowlist),
-    groupsEnabled: value.groupsEnabled === true,
-    groupAllowlist: normalizeStringList(value.groupAllowlist),
-    // An absent or empty list is strict: groups then accept nobody. Keeping
-    // the value (rather than inserting the owner implicitly here) preserves
-    // what the panel shows; QR onboarding adds the scanning owner explicitly.
-    groupSenderAllowlist: normalizeStringList(value.groupSenderAllowlist),
-    groupReplyMode: value.groupReplyMode === "owner-dm" || value.groupReplyMode === "thread" ? value.groupReplyMode : "in-place",
-    routableBots: normalizeStringList(value.routableBots).slice(0, MAX_ROUTABLE_BOTS),
-    // On by default. Only an explicit `false` turns the reaction off; an older
-    // config (field absent) gets the new default, and a damaged value stays on.
-    onItReaction: value.onItReaction !== false,
-    // Opt-in only: an older config without the field, or a damaged value,
-    // stays off rather than silently enabling rich progress cards.
-    showProgress: value.showProgress === true,
-    // Missing or damaged means the 2-minute default, clamped to 1–60.
-    replyTimeoutMinutes: normalizeReplyTimeoutMinutes(value.replyTimeoutMinutes)
-  };
-}
-function normalizeRefused(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const value = raw;
-  const kind = value.kind;
-  const id = typeof value.id === "string" ? collapseInlineUnrenderable(value.id).trim().slice(0, REFUSED_ID_MAX_LENGTH) : "";
-  const at = typeof value.at === "number" && Number.isFinite(value.at) ? value.at : 0;
-  if (kind !== "dm" && kind !== "group" && kind !== "group-sender" || !id) return null;
-  return { kind, id, at };
 }
 
 // src/route.ts
@@ -109798,6 +109819,7 @@ var NOTIFY = {
   forwardFailed: "\u673A\u5668\u4EBA\u56DE\u590D\u8F6C\u53D1\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u5728 Orca \u4E2D\u67E5\u770B\u3002",
   queueFull: "\u5F53\u524D\u6D88\u606F\u8F83\u591A\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002",
   senderRateLimited: "\u53D1\u9001\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002",
+  resetFailed: "\u91CD\u7F6E\u4F1A\u8BDD\u6620\u5C04\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002",
   newChatStarted: "\u5DF2\u91CD\u7F6E\u5F53\u524D\u4F1A\u8BDD\u6620\u5C04\u3002\u4E0B\u4E00\u6761\u6D88\u606F\u4F1A\u65B0\u5EFA\u4E00\u4E2A Orca \u804A\u5929\u3002",
   emptyRoutedRequest: "\u8BF7\u5728 /Bot \u540D\u79F0\u540E\u5199\u660E\u9700\u6C42\uFF0C\u4F8B\u5982 /BotName \u5E2E\u6211\u603B\u7ED3\u8FD9\u6BB5\u5185\u5BB9\u3002",
   privateUnavailable: "\u65E0\u6CD5\u79C1\u804A\u539F\u6D88\u606F\u53D1\u9001\u8005\uFF08\u7F3A\u5C11 ou_ open_id\uFF09\uFF0C\u672C\u6B21\u7FA4\u804A\u89E6\u53D1\u4E0D\u56DE\u590D\u3002",
@@ -109920,6 +109942,7 @@ var Bridge = class {
     const config = this.getConfig();
     const now = this.now();
     if (!message.messageId || message.content?.trimStart().startsWith("[Orca \xB7 ") || this.dedup.has(message.messageId, now)) return { allowed: false, reason: "duplicate" };
+    const original = message;
     const fromPoller = message.source === "user";
     const rule = config.personalChats.find((r) => r.chatId === message.chatId && r.chatType === message.chatType);
     const root = message.rootId || message.messageId;
@@ -109969,41 +109992,69 @@ var Bridge = class {
       paused = bound?.status === "paused" && (!!trigger && trigger.automatic || route.kind !== "new" && route.kind !== "status");
     }
     const session = message.session;
+    const key = session && !paused ? threadKey(session) : "";
     const state = await this.mappings.messages.admit(
       message.messageId,
-      session ? threadKey(session) : "",
+      key,
       now,
-      !paused && !!trigger && trigger.automatic
-    );
-    if (state === "duplicate" || state === "pending") return { allowed: false, reason: state };
-    if (paused) return { allowed: false, reason: "paused" };
-    if (session) {
-      if (state === "paused") {
-        await this.mappings.threads.save(session, { status: "paused" });
-        this.log("\u81EA\u52A8\u7EED\u804A\u89E6\u53D1\u8FC7\u5FEB\uFF0C\u5DF2\u6682\u505C\u8BE5\u8BDD\u9898\uFF0C\u8BF7\u663E\u5F0F\u53D1\u9001 /new \u91CD\u7F6E\u3002");
-        return { allowed: false, reason: "paused" };
+      !paused && !!trigger && trigger.automatic,
+      fromPoller || !key ? void 0 : async () => {
+        try {
+          await this.handleMessage(original);
+        } catch (error) {
+          this.log("\u91CD\u8BD5\u8BDD\u9898\u6D88\u606F\u5931\u8D25\uFF1A" + describeError2(error));
+        }
       }
-      message.session = await this.mappings.threads.save(session, {
-        lastActiveAt: now,
-        ...message.threadId ? { threadId: message.threadId } : {}
-      });
-      if (message.session.ownerId !== message.senderId) return { allowed: false, reason: "not_owner" };
+    );
+    if (state === "queue_full") this.log("\u8BDD\u9898\u5F85\u91CD\u8BD5\u6D88\u606F\u5DF2\u8FBE\u4E0A\u9650\u3002");
+    if (state === "duplicate" || state === "pending" || state === "queue_full") {
+      return { allowed: false, reason: state };
     }
-    if (this.stopped) return { allowed: false, reason: "stale" };
+    if (paused) return { allowed: false, reason: "paused" };
+    let reserved = true;
+    try {
+      if (this.stopped) return { allowed: false, reason: "stale" };
+      if (session) {
+        if (state === "paused") {
+          await this.mappings.threads.save(session, { status: "paused" });
+          reserved = false;
+          this.log("\u81EA\u52A8\u7EED\u804A\u89E6\u53D1\u8FC7\u5FEB\uFF0C\u5DF2\u6682\u505C\u8BE5\u8BDD\u9898\uFF0C\u8BF7\u663E\u5F0F\u53D1\u9001 /new \u91CD\u7F6E\u3002");
+          return { allowed: false, reason: "paused" };
+        }
+        message.session = await this.mappings.threads.save(session, {
+          lastActiveAt: now,
+          ...message.threadId ? { threadId: message.threadId } : {}
+        });
+        if (message.session.ownerId !== message.senderId) return { allowed: false, reason: "not_owner" };
+      }
+      if (this.stopped) return { allowed: false, reason: "stale" };
+      reserved = false;
+    } finally {
+      if (reserved) {
+        try {
+          await this.mappings.messages.rollback(message.messageId, key);
+        } catch (error) {
+          this.log("\u64A4\u9500\u6D88\u606F\u5360\u7528\u5931\u8D25\uFF1A" + describeError2(error));
+        }
+      }
+    }
     this.dedup.add(message.messageId, now);
     const admission = this.enqueue(message);
     if (admission === "queued") return decision;
     if (admission === "queue_full") {
-      await this.noticeDrop(message, NOTIFY.queueFull);
+      await this.noticeDrop(message, config, NOTIFY.queueFull);
       return { allowed: false, reason: "queue_full" };
     }
-    await this.noticeDrop(message, NOTIFY.senderRateLimited);
+    await this.noticeDrop(message, config, NOTIFY.senderRateLimited);
     return { allowed: false, reason: "rate_limited" };
   }
   stop() {
     this.stopped = true;
-    for (const queue of this.queues.values()) queue.items.length = 0;
-    this.queues.clear();
+    this.mappings.messages.clearRetries();
+    for (const [key, queue] of this.queues) {
+      queue.items.length = 0;
+      if (!queue.running) this.queues.delete(key);
+    }
     this.senderBuckets.clear();
     this.lastDropNoticeAt.clear();
     if (this.journalResolved && this.journal) {
@@ -110084,15 +110135,19 @@ var Bridge = class {
     if (oldestKey) this.senderBuckets.delete(oldestKey);
   }
   /** At most one drop notice per chat every `queueNoticeIntervalMs`. */
-  async noticeDrop(message, text) {
+  async noticeDrop(message, config, text) {
     const now = this.now();
     const key = message.session ? threadKey(message.session) : message.chatId;
     const last = this.lastDropNoticeAt.get(key);
     if (this.queueNoticeIntervalMs > 0 && last !== void 0 && now - last < this.queueNoticeIntervalMs) {
       return;
     }
+    this.lastDropNoticeAt.delete(key);
+    if (this.lastDropNoticeAt.size >= 1e3) {
+      this.lastDropNoticeAt.delete(this.lastDropNoticeAt.keys().next().value);
+    }
     this.lastDropNoticeAt.set(key, now);
-    await this.notify(message, text, true);
+    await this.notify(message, config, text, true);
   }
   async drain(chatId) {
     const queue = this.queues.get(chatId);
@@ -110102,11 +110157,12 @@ var Bridge = class {
       while (!this.stopped && queue.items.length > 0) {
         const item = queue.items.shift();
         if (!item) break;
+        const config = { ...this.getConfig() };
         try {
-          await this.process(item);
+          await this.process(item, config);
         } catch (error) {
           this.log("\u5904\u7406\u6D88\u606F\u5931\u8D25\uFF1A" + describeError2(error));
-          if (item.session && !this.stopped) await this.notify(item, NOTIFY.createFailed, true);
+          if (item.session && !this.stopped) await this.notify(item, config, NOTIFY.createFailed, true);
         }
       }
     } finally {
@@ -110115,8 +110171,7 @@ var Bridge = class {
       this.settleIdle();
     }
   }
-  async process(item) {
-    const config = this.getConfig();
+  async process(item, config) {
     if (item.session) {
       const s = item.session;
       if (s.appId !== config.appId || s.personal && (!config.personalSelfAtEnabled || config.ownerOpenId !== s.ownerId || !config.personalChats.some((r) => r.chatId === s.chatId))) return;
@@ -110127,11 +110182,11 @@ var Bridge = class {
     const session = item.session;
     const defaultBot = session?.botName || primaryBot;
     if (session && route.kind !== "message" && route.bot && route.bot !== defaultBot) {
-      await this.notify(item, "\u8FD9\u4E2A\u8BDD\u9898\u5DF2\u7ED1\u5B9A " + defaultBot + "\uFF0C\u8BF7\u65B0\u5F00\u8BDD\u9898\u4F7F\u7528\u5176\u4ED6 Bot\u3002", true);
+      await this.notify(item, config, "\u8FD9\u4E2A\u8BDD\u9898\u5DF2\u7ED1\u5B9A " + defaultBot + "\uFF0C\u8BF7\u65B0\u5F00\u8BDD\u9898\u4F7F\u7528\u5176\u4ED6 Bot\u3002", true);
       return;
     }
     if (session && defaultBot !== primaryBot && !config.routableBots.includes(defaultBot)) {
-      await this.notify(item, "\u6B64\u8BDD\u9898\u7684 Bot \u5DF2\u4E0D\u5728\u5141\u8BB8\u5217\u8868\u4E2D\uFF0C\u8BF7\u65B0\u5F00\u8BDD\u9898\u3002", true);
+      await this.notify(item, config, "\u6B64\u8BDD\u9898\u7684 Bot \u5DF2\u4E0D\u5728\u5141\u8BB8\u5217\u8868\u4E2D\uFF0C\u8BF7\u65B0\u5F00\u8BDD\u9898\u3002", true);
       return;
     }
     if (route.kind === "status") {
@@ -110143,15 +110198,18 @@ var Bridge = class {
     if (route.kind === "new") {
       bot = route.bot ?? defaultBot;
       if (!bot) {
-        await this.notify(item, NOTIFY.noBot, false);
+        await this.notify(item, config, NOTIFY.noBot, false);
         return;
       }
       if (session) {
         item.session = await this.mappings.threads.save(session, { orcaChatId: null, status: "active" });
         this.mappings.messages.resume(threadKey(session));
-      } else await this.resetMapping(item.chatId, bot, primaryBot);
+      } else if (!await this.resetMapping(item.chatId, bot, primaryBot)) {
+        await this.notify(item, config, NOTIFY.resetFailed, false);
+        return;
+      }
       if (!route.text) {
-        await this.notify(item, NOTIFY.newChatStarted, false);
+        await this.notify(item, config, NOTIFY.newChatStarted, false);
         return;
       }
       requestText = route.text;
@@ -110160,13 +110218,14 @@ var Bridge = class {
       requestText = route.text;
     }
     if (!bot) {
-      await this.notify(item, NOTIFY.noBot, false);
+      await this.notify(item, config, NOTIFY.noBot, false);
       return;
     }
     const mergeForward = item.rawContentType === "merge_forward";
     if (!requestText.trim() && !mergeForward) {
       await this.notify(
         item,
+        config,
         route.kind === "route" ? NOTIFY.emptyRoutedRequest : NOTIFY.noBot,
         false
       );
@@ -110188,7 +110247,7 @@ var Bridge = class {
       chats = await this.listChats(bot);
     } catch (error) {
       this.log(`\u8BFB\u53D6 Bot \u4F1A\u8BDD\u5931\u8D25\uFF1A${describeError2(error)}`);
-      await this.noticeDrop(item, NOTIFY.chatListFailed);
+      await this.noticeDrop(item, config, NOTIFY.chatListFailed);
       return;
     }
     let orcaChatId = mapping?.orcaChatId ?? null;
@@ -110252,7 +110311,7 @@ var Bridge = class {
       }
       if (!discovered) {
         this.log("\u65B0\u5EFA Bot \u4F1A\u8BDD\u540E\u6CA1\u6709\u627E\u5230\u65B0\u7684\u4F1A\u8BDD id");
-        await this.notify(item, NOTIFY.createFailed, false);
+        await this.notify(item, config, NOTIFY.createFailed, false);
         return;
       }
       orcaChatId = discovered.id;
@@ -110261,6 +110320,7 @@ var Bridge = class {
       } else await this.mappings.set(key, orcaChatId, this.now());
     } else {
       baseline = await this.readSnapshot(orcaChatId);
+      if (this.stopped) return;
       sentAt = this.now();
       await this.gateway.sendHandoff({ bot, chat: orcaChatId, subject, body });
     }
@@ -110277,6 +110337,7 @@ var Bridge = class {
       baseline,
       sentAt,
       body,
+      this.resolveReplyTimeoutMs(config),
       progress ? (basic, detail) => {
         lastBasic = basic;
         lastDetail = detail;
@@ -110293,25 +110354,27 @@ var Bridge = class {
           reply.basic,
           reply.detail
         );
-        if (!forwarded && !finished && !item.session) await this.notify(item, NOTIFY.forwardFailed, false);
+        if (!forwarded && !finished && !item.session) await this.notify(item, config, NOTIFY.forwardFailed, false);
       } else if (!forwarded && !item.session) {
-        await this.notify(item, NOTIFY.forwardFailed, false);
+        await this.notify(item, config, NOTIFY.forwardFailed, false);
       }
       return;
     }
     if (progress) {
       const finished = await progress.finish("timeout", lastBasic, lastDetail);
-      if (!finished) await this.notify(item, NOTIFY.timedOut, true);
+      if (!finished) await this.notify(item, config, NOTIFY.timedOut, true);
     } else {
-      await this.notify(item, NOTIFY.timedOut, true);
+      await this.notify(item, config, NOTIFY.timedOut, true);
     }
   }
   /** Forgets one (Feishu chat, bot) session mapping. */
   async resetMapping(chatId, bot, primaryBot) {
     try {
       await this.mappings.remove(mappingKey(chatId, bot, primaryBot));
+      return true;
     } catch (error) {
       this.log(`\u91CD\u7F6E\u4F1A\u8BDD\u6620\u5C04\u5931\u8D25\uFF1A${describeError2(error)}`);
+      return false;
     }
   }
   /**
@@ -110320,7 +110383,7 @@ var Bridge = class {
    */
   async reportStatus(item, bot, config) {
     if (!bot) {
-      await this.notify(item, NOTIFY.noBot, false);
+      await this.notify(item, config, NOTIFY.noBot, false);
       return;
     }
     let mapped = false;
@@ -110344,7 +110407,7 @@ var Bridge = class {
       `\u7FA4\u804A\u56DE\u590D\uFF1A${target.privateMode ? "\u79C1\u804A\u53D1\u9001\u8005" : item.session ? "\u8BDD\u9898\u56DE\u590D" : "\u7FA4\u5185\u56DE\u590D"}`,
       `\u53EF\u8DEF\u7531 Bot\uFF1A${routable}`
     ].join("\n");
-    await this.notify(item, text, true);
+    await this.notify(item, config, text, true);
   }
   /**
    * Adds the "processing" reaction. The tenant may not accept OnIt, so the
@@ -110404,12 +110467,13 @@ var Bridge = class {
         this.log(NOTIFY.privateUnavailable);
         return null;
       }
-      const detail = await this.sendProgressCard(item, target.chatId, bot, startedAt, {
-        detail: true,
-        context: detailContext(item),
-        label: "\u79C1\u804A\u7EC6\u8282\u5361"
+      const detail = isTrustedDetailSender(item, config);
+      const card = await this.sendProgressCard(item, target.chatId, bot, startedAt, {
+        detail,
+        context: detail ? detailContext(item) : void 0,
+        label: detail ? "\u79C1\u804A\u7EC6\u8282\u5361" : "\u79C1\u804A\u57FA\u7840\u5361"
       });
-      if (detail) bindings.push({ card: detail, level: "detail", primary: true });
+      if (card) bindings.push({ card, level: detail ? "detail" : "basic", primary: true });
       return bindings.length > 0 ? new ProgressCards(bindings) : null;
     }
     if (item.chatType === "p2p" && !item.session) {
@@ -110481,12 +110545,12 @@ var Bridge = class {
    * otherwise the saved config decides. It is snapshotted once per turn, so a
    * config change while waiting affects the next message, not this one.
    */
-  resolveReplyTimeoutMs() {
+  resolveReplyTimeoutMs(config) {
     if (this.replyTimeoutOverrideMs !== void 0) return this.replyTimeoutOverrideMs;
-    return normalizeReplyTimeoutMinutes(this.getConfig().replyTimeoutMinutes) * 6e4;
+    return normalizeReplyTimeoutMinutes(config.replyTimeoutMinutes) * 6e4;
   }
-  async waitForReply(bot, orcaChatId, baseline, sentAt, body, onProgress, wantDetail = false) {
-    const deadline = this.now() + this.resolveReplyTimeoutMs();
+  async waitForReply(bot, orcaChatId, baseline, sentAt, body, timeoutMs, onProgress, wantDetail = false) {
+    const deadline = this.now() + timeoutMs;
     let warned = false;
     while (!this.stopped && this.now() < deadline) {
       let chatClosed = false;
@@ -110507,7 +110571,7 @@ var Bridge = class {
       if (reply) {
         let basic = { steps: [] };
         let detail = null;
-        if (onProgress) {
+        if (onProgress && handoffEntryIndex(reply.entries, body) >= 0) {
           basic = progressView(reply.entries, 8, false);
           if (wantDetail) detail = this.progressFor(orcaChatId, reply.entries);
           onProgress(basic, detail, reply.state);
@@ -110609,8 +110673,9 @@ var Bridge = class {
     }
     return true;
   }
-  async notify(item, text, replyTo) {
-    const target = this.replyTarget(item, this.getConfig());
+  async notify(item, config, text, replyTo) {
+    if (this.stopped) return;
+    const target = this.replyTarget(item, config);
     if (!target.chatId) {
       this.log(NOTIFY.privateUnavailable);
       return;
@@ -110782,6 +110847,10 @@ function createRedactingLogger(options = {}) {
 }
 
 // src/message-state.ts
+var PENDING_TTL = 6e4;
+function validId(value) {
+  return typeof value === "string" && value.length > 0;
+}
 var MessageState = class {
   constructor(storage) {
     this.storage = storage;
@@ -110789,21 +110858,22 @@ var MessageState = class {
   storage;
   tail = Promise.resolve();
   bursts = /* @__PURE__ */ new Map();
+  retries = /* @__PURE__ */ new Map();
   // 每次读取最近一次成功写入的快照。写入失败不能放行本次发送。
   change(mutate) {
     const run = this.tail.then(async () => {
-      const raw = await this.storage.get("messageState");
+      const raw = await this.storage.get(STORAGE_KEYS.messageState);
       const state = {
-        inbox: raw?.inbox ?? [],
-        outbox: raw?.outbox ?? [],
-        pending: raw?.pending ?? []
+        inbox: Array.isArray(raw?.inbox) ? raw.inbox.filter(validId) : [],
+        outbox: Array.isArray(raw?.outbox) ? raw.outbox.filter(validId) : [],
+        pending: Array.isArray(raw?.pending) ? raw.pending.filter((p) => validId(p?.uuid) && validId(p.key) && Number.isFinite(p.at)) : []
       };
       const result = mutate(state);
-      if (result === "duplicate" || result === "pending") return result;
+      if (result === "duplicate" || result === "pending" || result === "queue_full") return result;
       state.inbox = state.inbox.slice(-3e3);
       state.outbox = state.outbox.slice(-3e3);
       state.pending = state.pending.slice(-500);
-      await this.storage.set("messageState", state);
+      await this.storage.set(STORAGE_KEYS.messageState, state);
       return result;
     });
     this.tail = run.then(() => {
@@ -110811,23 +110881,57 @@ var MessageState = class {
     });
     return run;
   }
-  admit(id, key, now, automatic) {
+  admit(id, key, now, automatic, retry2) {
     return this.change((state) => {
       if (state.inbox.includes(id) || state.outbox.includes(id)) return "duplicate";
-      if (state.pending.some((p) => p.key === key && now - p.at < 6e4)) return "pending";
-      state.inbox = [...state.inbox, id];
+      const pending = state.pending.find((p) => p.key === key && now - p.at < PENDING_TTL);
+      if (pending) {
+        if (retry2) {
+          let queue = this.retries.get(key);
+          if (!queue) {
+            if (this.retries.size >= 500) return "queue_full";
+            const timer = setTimeout(() => void this.replay(key), pending.at + PENDING_TTL - now);
+            timer.unref();
+            queue = { items: /* @__PURE__ */ new Map(), timer };
+            this.retries.set(key, queue);
+          }
+          if (queue.items.has(id)) return "duplicate";
+          if (queue.items.size >= 20) return "queue_full";
+          queue.items.set(id, retry2);
+        }
+        return "pending";
+      }
+      state.inbox.push(id);
       if (automatic) {
-        const times = (this.bursts.get(key) ?? []).filter((t) => now - t < 6e4);
+        const times = (this.bursts.get(key) ?? []).filter((t) => now - t.at < 6e4);
         if (times.length >= 6) return "paused";
         if (this.bursts.size >= 500) this.bursts.delete(this.bursts.keys().next().value);
-        this.bursts.set(key, [...times, now]);
+        this.bursts.set(key, [...times, { id, at: now }]);
       }
       return "accepted";
     });
   }
+  rollback(id, key) {
+    return this.change((state) => {
+      state.inbox = state.inbox.filter((value) => value !== id);
+      const burst = this.bursts.get(key);
+      if (burst) this.bursts.set(key, burst.filter((entry) => entry.id !== id));
+    });
+  }
+  async replay(key) {
+    const queue = this.retries.get(key);
+    if (!queue) return;
+    clearTimeout(queue.timer);
+    this.retries.delete(key);
+    for (const retry2 of queue.items.values()) await retry2();
+  }
+  clearRetries() {
+    for (const queue of this.retries.values()) clearTimeout(queue.timer);
+    this.retries.clear();
+  }
   begin(key, uuid, now) {
     return this.change((state) => {
-      state.pending = [...state.pending.filter((p) => now - p.at < 6e4), { key, uuid, at: now }];
+      state.pending = [...state.pending.filter((p) => now - p.at < PENDING_TTL), { key, uuid, at: now }];
     });
   }
   resume(key) {
@@ -110841,11 +110945,14 @@ var MessageState = class {
       if (fresh.length) state.inbox = [...state.inbox, ...fresh];
     });
   }
-  finish(uuid, id, chunks = []) {
-    return this.change((state) => {
+  async finish(uuid, id, chunks = []) {
+    const finished = await this.change((state) => {
+      const pending = state.pending.find((p) => p.uuid === uuid);
       state.pending = state.pending.filter((p) => p.uuid !== uuid);
       if (id) state.outbox = [...state.outbox, .../* @__PURE__ */ new Set([id, ...chunks])];
+      return pending;
     });
+    if (finished) await this.replay(finished.key);
   }
 };
 
@@ -111231,6 +111338,7 @@ var FeishuBridgeRuntime = class {
   pollerState = "off";
   pollerError = null;
   pollerConfig = "";
+  identityVersion = 0;
   connectChain = Promise.resolve({ ok: true });
   disposed = false;
   loggedDrop = 0;
@@ -111251,7 +111359,12 @@ var FeishuBridgeRuntime = class {
       log: (message) => this.log(message)
     });
     orca.panels.handle("config.get", async () => this.configView());
-    orca.panels.handle("config.save", async (input) => this.saveConfig(input));
+    let saves = Promise.resolve({ ok: true });
+    orca.panels.handle("config.save", (input) => {
+      const run = () => this.saveConfig(input);
+      saves = saves.then(run, run);
+      return saves;
+    });
     orca.panels.handle("secret.set", async ({ value }) => this.saveSecret(value));
     orca.panels.handle("secret.clear", async () => this.clearSecret());
     orca.panels.handle("bots.list", async () => this.listBots());
@@ -111343,13 +111456,14 @@ var FeishuBridgeRuntime = class {
   async saveConfig(input) {
     const previousAppId = this.config.appId;
     const previousDomain = this.config.domain;
+    const hasChannel = this.channel !== null || this.state === "connecting";
     const next = normalizeConfig({
       personalChats: input?.personalChats ?? this.config.personalChats,
       ownerOpenId: input?.ownerOpenId ?? this.config.ownerOpenId,
       personalSelfAtEnabled: input?.personalSelfAtEnabled ?? this.config.personalSelfAtEnabled,
       personalPollIntervalSec: input?.personalPollIntervalSec ?? this.config.personalPollIntervalSec,
       appId: input?.appId,
-      // The manual form does not edit the domain; keep whatever the QR flow set.
+      // 未提交平台时沿用上次保存的值。
       domain: input?.domain ?? this.config.domain,
       botName: input?.botName,
       dmAllowlist: normalizeStringList(input?.dmAllowlist),
@@ -111367,21 +111481,22 @@ var FeishuBridgeRuntime = class {
         return { ok: false, error: "\u8BF7\u586B\u5199\u6709\u6548\u4E14\u4E0D\u91CD\u590D\u7684 chat_id \u548C\u5B8C\u6574\u89C4\u5219\u3002" };
       }
       await this.orca.storage.set(STORAGE_KEYS.config, next);
-      if (previousAppId !== next.appId || this.config.domain !== next.domain) this.resetIdentity();
       this.config = next;
+      if (previousAppId !== next.appId || previousDomain !== next.domain) {
+        this.resetIdentity();
+        this.setState("disconnected");
+        await this.closeChannel();
+      }
       this.syncPoller();
     } catch (error) {
       this.log(`\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF1A${describeError2(error)}`);
       return { ok: false, error: "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF0C\u8BF7\u67E5\u770B\u63D2\u4EF6\u65E5\u5FD7\u3002" };
     }
-    try {
-      this.orca.panels.post("config.changed", this.configView());
-    } catch {
-    }
+    this.postConfig();
     this.postStatus();
     void this.applyStatusBar();
-    if (previousDomain !== next.domain && !!this.channel && !input.skipReconnect || shouldReconnectOnSave({
-      hasChannel: this.channel !== null,
+    if (previousDomain !== next.domain && hasChannel && !input?.skipReconnect || shouldReconnectOnSave({
+      hasChannel,
       previousAppId,
       nextAppId: this.config.appId,
       skipReconnect: input?.skipReconnect
@@ -111405,6 +111520,7 @@ var FeishuBridgeRuntime = class {
       await this.orca.secrets.set(SECRET_KEY, secret);
       this.redactedSecrets.add(secret);
       this.hasSecret = true;
+      this.postConfig();
       this.postStatus();
       return { ok: true, hasSecret: true };
     } catch (error) {
@@ -111415,10 +111531,11 @@ var FeishuBridgeRuntime = class {
   async clearSecret() {
     try {
       await this.orca.secrets.delete(SECRET_KEY);
+      this.hasSecret = false;
+      this.postConfig();
       this.resetIdentity();
       await this.disconnect();
       this.syncPoller();
-      this.hasSecret = false;
       this.postStatus();
       return { ok: true, hasSecret: false };
     } catch (error) {
@@ -111452,10 +111569,7 @@ var FeishuBridgeRuntime = class {
       groupSenderAllowlist
     });
     await this.orca.storage.set(STORAGE_KEYS.config, this.config);
-    try {
-      this.orca.panels.post("config.changed", this.configView());
-    } catch {
-    }
+    this.postConfig();
     this.postStatus();
     await (qrRuntimeOverrides.connect ?? (() => this.connect()))();
   }
@@ -111481,6 +111595,7 @@ var FeishuBridgeRuntime = class {
     }
   }
   resetIdentity() {
+    this.identityVersion++;
     this.bridge?.stop();
     this.bridge = null;
     this.botClient = void 0;
@@ -111582,8 +111697,11 @@ var FeishuBridgeRuntime = class {
     }
   }
   connect() {
+    const version = this.identityVersion;
+    const obsolete = () => this.disposed || version !== this.identityVersion;
+    const cancelled = { ok: false, error: "\u8FDE\u63A5\u5DF2\u53D6\u6D88\u3002" };
     const run = async () => {
-      if (this.disposed) return { ok: false, error: "\u63D2\u4EF6\u6B63\u5728\u505C\u6B62\u3002" };
+      if (obsolete()) return cancelled;
       this.setState("connecting");
       this.chatNames.clear();
       await this.closeChannel();
@@ -111593,9 +111711,11 @@ var FeishuBridgeRuntime = class {
         secret = await this.orca.secrets.get(SECRET_KEY) ?? "";
         if (secret) this.redactedSecrets.add(secret);
       } catch (error) {
+        if (obsolete()) return cancelled;
         this.log(`\u8BFB\u53D6\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError2(error)}`);
         return this.connectFailed("\u65E0\u6CD5\u8BFB\u53D6\u5DF2\u4FDD\u5B58\u7684 App Secret\u3002");
       }
+      if (obsolete()) return cancelled;
       if (!appId) return this.connectFailed("\u8BF7\u586B\u5199 App ID\u3002");
       if (!secret) return this.connectFailed("\u8BF7\u5148\u4FDD\u5B58 App Secret\u3002");
       try {
@@ -111623,6 +111743,7 @@ var FeishuBridgeRuntime = class {
           // would also drop @all + @bot, so that combination reaches policy,
           // which refuses @all-only explicitly and allows a direct @bot.
           policy: { dmMode: "open", requireMention: true, respondToMentionAll: true },
+          safety: CHANNEL_SAFETY,
           outbound: { textChunkLimit: 5e3 },
           // The SDK logs the raw AxiosError on a failed tenant_access_token
           // request, including the request body with app_secret. Redact it
@@ -111638,13 +111759,14 @@ var FeishuBridgeRuntime = class {
         if (this.disposed || channel !== this.outbound) {
           await channel.disconnect().catch(() => {
           });
-          return { ok: false, error: "\u63D2\u4EF6\u6B63\u5728\u505C\u6B62\u3002" };
+          return cancelled;
         }
       } catch (error) {
         try {
           await channel?.disconnect();
         } catch {
         }
+        if (obsolete()) return cancelled;
         return this.connectFailed(describeError2(error));
       }
       this.channel = channel;
@@ -111712,7 +111834,7 @@ var FeishuBridgeRuntime = class {
       if (this.outbound !== channel) return;
       const item = fromChannel(message, chatName);
       const decision = await this.bridge?.handleMessage(item);
-      if (decision && !decision.allowed && decision.reason !== "duplicate") {
+      if (decision && !decision.allowed && decision.reason !== "duplicate" && decision.reason !== "pending") {
         this.logDrop(decision.reason);
       }
     })().catch((error) => this.log(`\u6D88\u606F\u5904\u7406\u5F02\u5E38\uFF1A${describeError2(error)}`));
@@ -111772,6 +111894,12 @@ var FeishuBridgeRuntime = class {
     this.lastError = error === null ? null : this.redactSecrets(error);
     this.postStatus();
     void this.applyStatusBar();
+  }
+  postConfig() {
+    try {
+      this.orca.panels.post("config.changed", this.configView());
+    } catch {
+    }
   }
   postStatus() {
     try {

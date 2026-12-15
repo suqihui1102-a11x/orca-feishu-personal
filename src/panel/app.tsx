@@ -1,5 +1,5 @@
 /** @jsxImportSource preact */
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { JSX } from 'preact'
 import type { BotView, ConfigInput, ConfigView, LastRefused, QrDomain, StatusView } from '../protocol'
 import { describeError, frameApi, openExternal, request } from './api'
@@ -15,8 +15,11 @@ import {
   buildTextSaveInput,
   countDirtyTextKeys,
   decideView,
+  dirtyPersonalFields,
+  dirtyTextKeys,
   draftFromConfig,
   draftToInput,
+  PERSONAL_KEYS,
   personalFields,
   INITIAL_QR_STATE,
   isDiscreteDraftKey,
@@ -29,7 +32,7 @@ import {
   type DiscreteDraftKey,
   type DraftConfig,
   type PanelView,
-  type QrState
+  type QrAction
 } from './state'
 
 const EMPTY_CONFIG: ConfigView = {
@@ -70,7 +73,13 @@ export function App(): JSX.Element {
   const [status, setStatus] = useState<StatusView | null>(null)
   const [draft, setDraft] = useState<DraftConfig>(() => draftFromConfig(EMPTY_CONFIG))
   const [qrDomain, setQrDomain] = useState<QrDomain>('feishu')
-  const [qr, dispatchQr] = useReducer(qrReducer, INITIAL_QR_STATE)
+  const [qr, setQr] = useState(INITIAL_QR_STATE)
+  const qrRef = useRef(qr)
+  // 事件可能在下一次渲染前到达，同步更新会话和防重入状态。
+  const dispatchQr = useCallback((action: QrAction) => {
+    qrRef.current = qrReducer(qrRef.current, action)
+    setQr(qrRef.current)
+  }, [])
 
   const [setupTab, setSetupTab] = useState<SetupTab>('qr')
   const [secretInput, setSecretInput] = useState('')
@@ -91,8 +100,6 @@ export function App(): JSX.Element {
   const [pendingLeave, setPendingLeave] = useState<LeaveIntent | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const qrRef = useRef<QrState>(qr)
-  qrRef.current = qr
   const configRef = useRef<ConfigView>(config)
   const draftRef = useRef<DraftConfig>(draft)
   /** Saves run one at a time so rapid toggles cannot overwrite each other. */
@@ -213,6 +220,7 @@ export function App(): JSX.Element {
       frame.plugin.on('status.changed', (next) => setStatus(next)),
       frame.plugin.on('config.changed', (next) => mergeFromServer(next)),
       frame.plugin.on('qr.update', (event) => {
+        if (event.sessionId !== qrRef.current.session?.sessionId) return
         dispatchQr({ type: 'update', event })
         if (event.status !== 'success') return
         setAuthMethod('一键授权')
@@ -236,7 +244,7 @@ export function App(): JSX.Element {
     return () => {
       for (const subscription of subscriptions) subscription.dispose()
     }
-  }, [mergeFromServer, showToast])
+  }, [dispatchQr, mergeFromServer, showToast])
 
   // Closing the panel mid-scan stops the SDK session; fire-and-forget.
   useEffect(() => {
@@ -318,7 +326,12 @@ export function App(): JSX.Element {
           releasePending(options.pendingKeys ?? [])
         }
         try {
-          const saved = await request('config.save', typeof input === 'function' ? input() : input)
+          const payload = typeof input === 'function' ? input() : input
+          // 自动保存与添加白名单只写自己的改动，避免覆盖其他面板刚保存的个人设置。
+          for (const key of PERSONAL_KEYS) {
+            if (payload[key] === configRef.current[key]) delete payload[key]
+          }
+          const saved = await request('config.save', payload)
           // The request is settled: later server reads must see the server's
           // value, so the optimistic hold is dropped before the refresh.
           release()
@@ -372,22 +385,18 @@ export function App(): JSX.Element {
     savingTextRef.current = true
     setSavingText(true)
     setSettingsError(null)
-    // Snapshot the text at click time, then merge it onto the newest saved
-    // snapshot when the queued save runs so discrete auto-saves are included.
-    const text = {
-      ...personalFields(draftRef.current),
-      dmAllowlist: draftRef.current.dmAllowlist,
-      groupAllowlist: draftRef.current.groupAllowlist,
-      groupSenderAllowlist: draftRef.current.groupSenderAllowlist
-    }
+    // 只快照本地改过的字段，排队期间其他面板的改动以最新配置为准。
+    const clicked = draftRef.current
+    const saved = configRef.current
+    const patch: Partial<DraftConfig> = dirtyPersonalFields(clicked, saved)
+    for (const key of dirtyTextKeys(clicked, saved)) patch[key] = clicked[key]
     return enqueueSave(
-      () => buildTextSaveInput(configRef.current, { ...draftFromConfig(configRef.current), ...text }),
+      () => buildTextSaveInput(configRef.current, { ...draftFromConfig(configRef.current), ...patch }),
       {
         successToast: '已保存',
         onSuccess: () => {
-          if (JSON.stringify(personalFields(draftRef.current)) === JSON.stringify(personalFields(text))) {
-            commitDraft({ ...draftRef.current, ...personalFields(configRef.current) })
-          }
+          const newer = dirtyPersonalFields(draftRef.current, clicked)
+          commitDraft({ ...draftRef.current, ...personalFields(configRef.current), ...newer })
         },
         onFailure: (message) => setSettingsError(message)
       }
@@ -429,6 +438,7 @@ export function App(): JSX.Element {
   )
 
   const startQr = useCallback(async (): Promise<void> => {
+    if (qrRef.current.busy) return
     dispatchQr({ type: 'start' })
     setSetupError(null)
     try {
@@ -449,7 +459,7 @@ export function App(): JSX.Element {
     } catch (error) {
       dispatchQr({ type: 'failed', error: describeError(error) })
     }
-  }, [qrDomain])
+  }, [dispatchQr, qrDomain])
 
   const cancelQr = useCallback(async (): Promise<void> => {
     const session = qrRef.current.session
@@ -460,7 +470,7 @@ export function App(): JSX.Element {
     } catch (error) {
       dispatchQr({ type: 'failed', error: describeError(error) })
     }
-  }, [])
+  }, [dispatchQr])
 
   const openAuthUrl = useCallback(
     (url: string): void => {
@@ -532,7 +542,7 @@ export function App(): JSX.Element {
     setSetupError(null)
     try {
       const saved = await request('config.save', {
-        ...draftToInput(draftRef.current),
+        ...draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current)),
         skipReconnect: true
       })
       if (!saved.ok) {
@@ -560,7 +570,7 @@ export function App(): JSX.Element {
         // Save first so the connection uses what is on screen. skipReconnect
         // keeps the save from opening a second connection.
         const saved = await request('config.save', {
-          ...draftToInput(draftRef.current),
+          ...draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current)),
           skipReconnect: true
         })
         if (!saved.ok) {

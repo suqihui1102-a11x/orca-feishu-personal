@@ -2510,3 +2510,126 @@ test('a group whose sender is not in the strict allowlist is dropped', async () 
     ctx.stateFile.cleanup()
   }
 })
+
+test('owner-dm 等待期间改为群内回复，超时提示和失败提示仍只发给原发送者', async () => {
+  for (const failure of ['timeout', 'list']) {
+    const gateway: BridgeGateway = {
+      async listChats() {
+        if (failure === 'list') {
+          ctx.config.groupReplyMode = 'in-place'
+          throw new Error('unavailable')
+        }
+        return [{ id: 'chat', title: 'existing', lastActivityAt: 0, lastSaid: null }]
+      },
+      async sendHandoff() { ctx.config.groupReplyMode = 'in-place' },
+      async readReply() { return { state: 'working', limited: false, entries: [], text: null } }
+    }
+    const ctx = setup({}, { gateway, config: { groupReplyMode: 'owner-dm' },
+      mappings: { oc_group: { orcaChatId: 'chat', updatedAt: 1 } } })
+    try {
+      await ctx.bridge.handleMessage(group('g1'))
+      await settle(ctx.bridge)
+      assert.deepEqual(ctx.sent.map(s => s.chatId), ['ou_stranger'])
+      assert.match(textOf(ctx.sent[0])!, failure === 'list' ? /无法读取/ : /超时/)
+    } finally {
+      ctx.stateFile.cleanup()
+    }
+  }
+})
+
+test('owner-dm 对非 DM 白名单发送者只私发基础卡和结果，不读取日志', async () => {
+  const spy = new ProgressSpyJournal({ steps: [], thinking: 'private thoughts' })
+  const ctx = setup(groupReadingState('group reply'), {
+    progress: true, journal: spy, config: { groupReplyMode: 'owner-dm' },
+    mappings: { oc_group: { orcaChatId: 'chat-1', updatedAt: 1 } }
+  })
+  try {
+    await ctx.bridge.handleMessage(group('g1'))
+    await settle(ctx.bridge)
+    assert.equal(spy.reads, 0)
+    assert.ok(ctx.sent.every(record => record.chatId === 'ou_stranger'))
+    assert.ok(ctx.sent.some(record => 'card' in record.input))
+    assert.ok(ctx.sent.some(record => 'markdown' in record.input && record.input.markdown.includes('group reply')))
+    assert.doesNotMatch(JSON.stringify(ctx.updates), /private thoughts|passwd|ENOENT/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('旧轮次仍在运行时不推送进度，也不读取旧日志', async () => {
+  const spy = new ProgressSpyJournal({ steps: [], thinking: 'old detail' })
+  const ctx = setup({}, {
+    progress: true, journal: spy, mappings: { oc_dm_1: { orcaChatId: 'chat', updatedAt: 1 } },
+    gateway: {
+      async listChats() { return [{ id: 'chat', title: 'existing', lastActivityAt: 0, lastSaid: null }] },
+      async readReply() {
+        return { state: 'working', text: null, limited: false, entries: [
+          { kind: 'message', role: 'user', text: 'old request' },
+          { kind: 'tool', name: 'OldTool', state: 'running' }
+        ] }
+      },
+      async sendHandoff() {}
+    }
+  })
+  try {
+    await ctx.bridge.handleMessage(dm('new'))
+    await settle(ctx.bridge)
+    assert.equal(spy.reads, 0)
+    assert.doesNotMatch(JSON.stringify(ctx.updates), /OldTool|old detail/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('stop 等待正在读取基线的队列退出，且不再发送 handoff', async () => {
+  let release!: () => void
+  let entered!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const reading = new Promise<void>(resolve => { entered = resolve })
+  let sends = 0
+  const ctx = setup({}, {
+    mappings: { oc_dm_1: { orcaChatId: 'chat', updatedAt: 1 } },
+    gateway: {
+      async listChats() { return [{ id: 'chat', title: 'existing', lastActivityAt: 0, lastSaid: null }] },
+      async readReply() {
+        entered()
+        await gate
+        return { state: 'done', entries: [], text: null, limited: false }
+      },
+      async sendHandoff() { sends++ }
+    }
+  })
+  try {
+    await ctx.bridge.handleMessage(dm('first'))
+    await reading
+    await ctx.bridge.handleMessage(dm('second'))
+    ctx.bridge.stop()
+    let idle = false
+    const drain = ctx.bridge.whenIdle().then(() => { idle = true })
+    await Promise.resolve()
+    assert.equal(idle, false)
+    release()
+    await drain
+    assert.equal(sends, 0)
+  } finally {
+    release()
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('/new 删除映射失败时提示失败，保留绑定并终止后续请求', async () => {
+  const ctx = setup({}, { mappings: { oc_dm_1: { orcaChatId: 'chat', updatedAt: 1 } } })
+  ctx.mappings.remove = async () => { throw new Error('write failed') }
+  try {
+    for (const command of ['/new', '/new next']) {
+      await ctx.bridge.handleMessage(dm(command, command))
+      await settle(ctx.bridge)
+    }
+    assert.equal(ctx.sent.length, 2)
+    for (const record of ctx.sent) assert.match(textOf(record)!, /重置会话映射失败/)
+    assert.match(ctx.logs.join(' '), /write failed/)
+    assert.equal((await ctx.mappings.get('oc_dm_1'))?.orcaChatId, 'chat')
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})

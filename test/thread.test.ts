@@ -86,7 +86,7 @@ function setup(replyAs: PersonalChatRule['replyAs'] = 'user', storage = memorySt
     assert.deepEqual(await bridge.handleMessage(item), { allowed: true })
     await bridge.whenIdle()
   }
-  return { bridge, turn, config, calls, plain, chats, sent, users, mappings, options, log, errors, reactions, gateway }
+  return { bridge, turn, config, client, calls, plain, chats, sent, users, mappings, options, log, errors, reactions, gateway }
 }
 
 test('Bot 每段都直接回复同一根消息，UUID 按段稳定，模型提及被中和', async () => {
@@ -288,4 +288,113 @@ test('并发写入去重记录不丢失，限制存储容量并保留 SDK 分段
   assert.deepEqual(state.inbox.slice(-2), ['om_a', 'om_b'])
   assert.deepEqual(state.outbox, ['om_first', 'om_second'])
   assert.deepEqual(state.pending, [])
+})
+
+test('Bot 正在发送时到达的 WS 消息在飞书回执后自动续聊', async () => {
+  const ctx = setup()
+  const send = ctx.client.im.v1.message.reply
+  let release!: () => void
+  let entered!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const sending = new Promise<void>(resolve => { entered = resolve })
+  ctx.client.im.v1.message.reply = async request => {
+    entered()
+    await gate
+    return send(request)
+  }
+  await ctx.bridge.handleMessage(message('root', 'first'))
+  await sending
+  try {
+    const next = message('follow', 'second', { source: 'ws', rootId: 'root' })
+    assert.deepEqual(await ctx.bridge.handleMessage(next), { allowed: false, reason: 'pending' })
+    assert.equal(ctx.sent.length, 1)
+  } finally {
+    release()
+  }
+  await ctx.bridge.whenIdle()
+  assert.equal(ctx.sent.length, 2)
+  assert.equal(ctx.sent[1].chat, ctx.sent[0].chat)
+  assert.match(ctx.sent[1].body, /second/)
+  assert.equal(ctx.calls.length, 2)
+})
+
+test('WS 在 pending 期间按话题等待，回执后按序去重重试并排除自身回声', async () => {
+  const ctx = setup()
+  await ctx.turn(message('root', 'start'))
+  const [session] = await ctx.mappings.threads.all()
+  await ctx.mappings.messages.begin(threadKey(session), 'sending', now)
+  const next = (id: string) => message(id, id, { rootId: 'root', source: 'ws' })
+  for (const id of ['first', 'echo', 'second']) {
+    assert.deepEqual(await ctx.bridge.handleMessage(next(id)), { allowed: false, reason: 'pending' })
+  }
+  assert.deepEqual(await ctx.bridge.handleMessage(next('first')), { allowed: false, reason: 'duplicate' })
+  assert.equal(ctx.sent.length, 1)
+  await ctx.mappings.messages.finish('sending', 'echo')
+  await ctx.bridge.whenIdle()
+  assert.equal(ctx.sent.length, 3)
+  assert.match(ctx.sent[1].body, /first/)
+  assert.match(ctx.sent[2].body, /second/)
+  assert.ok(ctx.sent.every(s => s.chat === session.orcaChatId))
+})
+
+test('pending 队列有界，重试时重新检查暂停状态且暂停消息不回放', async () => {
+  const ctx = setup()
+  await ctx.turn(message('root', 'start'))
+  const [session] = await ctx.mappings.threads.all()
+  await ctx.mappings.messages.begin(threadKey(session), 'sending', now)
+  const next = (id: string) => message(id, 'follow', { rootId: 'root', source: 'ws' })
+  for (let i = 0; i < 20; i++) await ctx.bridge.handleMessage(next(String(i)))
+  assert.deepEqual(await ctx.bridge.handleMessage(next('overflow')), { allowed: false, reason: 'queue_full' })
+  await ctx.mappings.threads.save(session, { status: 'paused' })
+  assert.deepEqual(await ctx.bridge.handleMessage(next('already-paused')), { allowed: false, reason: 'paused' })
+  await ctx.mappings.messages.finish('sending')
+  await ctx.turn(message('reset', '/new', { rootId: 'root' }))
+  for (const id of ['0', 'already-paused']) {
+    assert.deepEqual(await ctx.bridge.handleMessage(next(id)), { allowed: false, reason: 'duplicate' })
+  }
+  assert.equal(ctx.sent.length, 1)
+})
+
+test('本地 finish 失败不会重复发纯文本，也不覆盖飞书投递错误', async () => {
+  const ctx = setup()
+  ctx.config.groupReplyMode = 'in-place'
+  ctx.mappings.messages.finish = async () => { throw new Error('storage failed') }
+  await ctx.turn(message('root', 'start'))
+  assert.equal(ctx.plain.length, 1)
+  assert.ok('markdown' in ctx.plain[0].input)
+  assert.match(ctx.log.join(' '), /storage failed/)
+  ctx.options.userError = 'missing_scope im:message:readonly, im:chat:read'
+  await ctx.turn(personal('self', '@_user_1 hi'))
+  assert.deepEqual(ctx.errors, [ctx.options.userError])
+  assert.match(ctx.log.join(' '), /missing_scope im:message:readonly/)
+})
+
+test('入队前保存异常、owner 冲突或停止均撤销 inbox，重试可正常处理', async () => {
+  for (const reason of ['throw', 'owner', 'stop']) {
+    const storage = memoryStorage()
+    const ctx = setup('bot', storage)
+    const item = message('root', 'hello')
+    ctx.mappings.threads.save = async session => {
+      if (reason === 'throw') throw new Error('write failed')
+      if (reason === 'stop') ctx.bridge.stop()
+      return { ...session, ownerId: reason === 'owner' ? 'other' : owner }
+    }
+    if (reason === 'throw') await assert.rejects(ctx.bridge.handleMessage(item), /write failed/)
+    else assert.deepEqual(await ctx.bridge.handleMessage(item),
+      { allowed: false, reason: reason === 'stop' ? 'stale' : 'not_owner' })
+    const retry = setup('bot', storage)
+    await retry.turn(item)
+    assert.equal(retry.sent.length, 1)
+  }
+})
+
+test('受损的存储字段不影响有效去重记录与话题', async () => {
+  const storage = memoryStorage({ messageState: { inbox: {}, outbox: [null, 'sent'], pending: [null, {}] } })
+  const ctx = setup('bot', storage)
+  assert.equal(await ctx.mappings.messages.admit('sent', 'key', now, false), 'duplicate')
+  await ctx.turn(message('root', 'hello'))
+  const [session] = await ctx.mappings.threads.all()
+  await storage.set('threadSessions', [null, { ...session, threadId: 1 }, { ...session, personal: 'false' },
+    { ...session, createdAt: 'now' }, session])
+  assert.deepEqual(await ctx.mappings.threads.all(), [session])
 })

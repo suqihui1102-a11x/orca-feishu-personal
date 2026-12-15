@@ -14,6 +14,7 @@ export interface BotClient {
 }
 
 export interface DeliveryPorts {
+  log: (message: string) => void
   channel: ChannelPort
   mappings: MappingStore
   getConfig: () => BridgeConfig
@@ -56,7 +57,7 @@ export class Delivery {
               '[Orca · ' + neutralizeMentions(session.botName) + ']\n\n' + text)
           } catch (error) {
             const reason = error instanceof Error ? error.message : '本人话题回复失败'
-            this.ports.onUserError?.(reason.includes('missing_scope')
+            this.ports.onUserError?.(/^missing_scope\s*$/.test(reason)
               ? 'missing_scope im:message.send_as_user' : reason)
             throw error
           }
@@ -91,7 +92,12 @@ export class Delivery {
       }
       return receipt
     } finally {
-      await mappings.messages.finish(uuid, receipt.messageId, chunks)
+      try {
+        await mappings.messages.finish(uuid, receipt.messageId, chunks)
+      } catch (error) {
+        // 本地写入失败不能触发二次发送，也不能覆盖飞书返回的错误。
+        this.ports.log('保存投递回执失败：' + (error instanceof Error ? error.message : '存储异常'))
+      }
     }
   }
 }

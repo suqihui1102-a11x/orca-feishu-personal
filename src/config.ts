@@ -74,7 +74,9 @@ export const STORAGE_KEYS = {
   config: 'config',
   mappings: 'mappings',
   lastRefused: 'lastRefused',
-  lastStatus: 'lastStatus'
+  messageState: 'messageState',
+  threadSessions: 'threadSessions',
+  personalCursors: 'personalCursors'
 } as const
 
 export const SECRET_KEY = 'appSecret'

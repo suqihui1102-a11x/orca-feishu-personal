@@ -1,29 +1,23 @@
 /** @jsxImportSource preact */
 import type { ComponentChildren, JSX } from 'preact'
+import { useEffect } from 'preact/hooks'
 import type { Tone } from './state'
 
 export function BrandMark(): JSX.Element {
   return (
     <svg class="brand-mark" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-      <rect x="2.5" y="4" width="12" height="9" rx="2.5" fill="currentColor" opacity="0.9" />
-      <path d="M5.2 13.2v3.3l3.3-3.3z" fill="currentColor" opacity="0.9" />
-      <rect
-        x="9.5"
-        y="9.5"
-        width="12"
-        height="8.5"
-        rx="2.5"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.6"
+      {/* 与应用图标同源的银月鲸弧、飞翼与中央个人锚点 */}
+      <path
+        d="M13.6 4.4 C7.7 4.4 4.2 8.9 4.8 14.3 C5.2 17.2 7.1 19.3 9.7 20.1 C7.8 18.2 7.2 15.2 8.0 12.1 C8.9 8.7 11.4 6.5 14.2 5.9 C14.9 5.7 14.8 4.4 13.6 4.4 Z"
+        fill="currentColor"
+        opacity="0.52"
       />
       <path
-        d="M18.2 18.2v2.8l-2.9-2.8z"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.6"
-        stroke-linejoin="round"
+        d="M5.6 15.0 C7.5 18.9 12.2 20.6 16.4 18.6 C18.8 17.4 20.3 14.9 20.3 11.9 C20.3 10.6 19.4 10.0 18.4 10.6 L14.9 12.5 C14.5 12.7 14.4 13.2 14.7 13.6 C15.1 14.2 14.8 15.0 14.1 15.5 C11.7 17.0 8.1 16.8 5.6 15.0 Z"
+        fill="currentColor"
+        opacity="0.96"
       />
+      <circle cx="12.2" cy="11.6" r="1.7" fill="currentColor" />
     </svg>
   )
 }
@@ -195,6 +189,15 @@ export function Modal({
   onSecondary?: () => void
   onCancel: () => void
 }): JSX.Element {
+  useEffect(() => {
+    if (busy) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing) onCancel()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [busy, onCancel])
+
   return (
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label={String(title)}>
       <div class="modal">

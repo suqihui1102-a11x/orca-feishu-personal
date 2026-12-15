@@ -1,4 +1,4 @@
-import { fromChannel } from './incoming'
+import { CHANNEL_SAFETY, fromChannel } from './incoming'
 import { LarkCli } from './lark-cli'
 import { UserPollSource } from './user-poller'
 // Orca plugin worker. One Feishu long connection per app, one bridge per worker.
@@ -117,6 +117,7 @@ class FeishuBridgeRuntime {
   private pollerState: StatusView['pollerState'] = 'off'
   private pollerError: string | null = null
   private pollerConfig = ''
+  private identityVersion = 0
   private connectChain: Promise<ActionResult> = Promise.resolve({ ok: true })
   private disposed = false
   private loggedDrop = 0
@@ -140,7 +141,13 @@ class FeishuBridgeRuntime {
     })
 
     orca.panels.handle('config.get', async () => this.configView())
-    orca.panels.handle('config.save', async (input) => this.saveConfig(input))
+    // 各面板只提交修改过的个人字段，串行合并到上一次成功保存的配置。
+    let saves: Promise<ActionResult> = Promise.resolve({ ok: true })
+    orca.panels.handle('config.save', (input) => {
+      const run = () => this.saveConfig(input)
+      saves = saves.then(run, run)
+      return saves
+    })
     orca.panels.handle('secret.set', async ({ value }) => this.saveSecret(value))
     orca.panels.handle('secret.clear', async () => this.clearSecret())
     orca.panels.handle('bots.list', async () => this.listBots())
@@ -248,13 +255,14 @@ class FeishuBridgeRuntime {
   private async saveConfig(input: ConfigInput): Promise<ActionResult> {
     const previousAppId = this.config.appId
     const previousDomain = this.config.domain
+    const hasChannel = this.channel !== null || this.state === 'connecting'
     const next = normalizeConfig({
       personalChats: input?.personalChats ?? this.config.personalChats,
       ownerOpenId: input?.ownerOpenId ?? this.config.ownerOpenId,
       personalSelfAtEnabled: input?.personalSelfAtEnabled ?? this.config.personalSelfAtEnabled,
       personalPollIntervalSec: input?.personalPollIntervalSec ?? this.config.personalPollIntervalSec,
       appId: input?.appId,
-      // The manual form does not edit the domain; keep whatever the QR flow set.
+      // 未提交平台时沿用上次保存的值。
       domain: input?.domain ?? this.config.domain,
       botName: input?.botName,
       dmAllowlist: normalizeStringList(input?.dmAllowlist),
@@ -272,26 +280,26 @@ class FeishuBridgeRuntime {
         return { ok: false, error: '请填写有效且不重复的 chat_id 和完整规则。' }
       }
       await this.orca.storage.set(STORAGE_KEYS.config, next as unknown as JsonValue)
-      if (previousAppId !== next.appId || this.config.domain !== next.domain) this.resetIdentity()
       this.config = next
+      if (previousAppId !== next.appId || previousDomain !== next.domain) {
+        this.resetIdentity()
+        this.setState('disconnected')
+        await this.closeChannel()
+      }
       this.syncPoller()
     } catch (error) {
       this.log(`保存配置失败：${describeError(error)}`)
       return { ok: false, error: '保存配置失败，请查看插件日志。' }
     }
-    try {
-      this.orca.panels.post('config.changed', this.configView())
-    } catch {
-      // No open panel.
-    }
+    this.postConfig()
     this.postStatus()
     // A save changes the bot name and other tooltip fields; refresh the bar now
     // instead of waiting for the next connection-state transition.
     void this.applyStatusBar()
     if (
-      (previousDomain !== next.domain && !!this.channel && !input.skipReconnect) ||
+      (previousDomain !== next.domain && hasChannel && !input?.skipReconnect) ||
       shouldReconnectOnSave({
-        hasChannel: this.channel !== null,
+        hasChannel,
         previousAppId,
         nextAppId: this.config.appId,
         skipReconnect: input?.skipReconnect
@@ -319,6 +327,7 @@ class FeishuBridgeRuntime {
       await this.orca.secrets.set(SECRET_KEY, secret)
       this.redactedSecrets.add(secret)
       this.hasSecret = true
+      this.postConfig()
       this.postStatus()
       return { ok: true, hasSecret: true }
     } catch (error) {
@@ -330,10 +339,11 @@ class FeishuBridgeRuntime {
   private async clearSecret(): Promise<ActionResult> {
     try {
       await this.orca.secrets.delete(SECRET_KEY)
+      this.hasSecret = false
+      this.postConfig()
       this.resetIdentity()
       await this.disconnect()
       this.syncPoller()
-      this.hasSecret = false
       this.postStatus()
       return { ok: true, hasSecret: false }
     } catch (error) {
@@ -379,11 +389,7 @@ class FeishuBridgeRuntime {
       groupSenderAllowlist
     })
     await this.orca.storage.set(STORAGE_KEYS.config, this.config as unknown as JsonValue)
-    try {
-      this.orca.panels.post('config.changed', this.configView())
-    } catch {
-      // No open panel.
-    }
+    this.postConfig()
     this.postStatus()
     await (qrRuntimeOverrides.connect ?? (() => this.connect()))()
   }
@@ -413,6 +419,7 @@ class FeishuBridgeRuntime {
   }
 
   private resetIdentity() {
+    this.identityVersion++
     this.bridge?.stop()
     this.bridge = null
     this.botClient = undefined
@@ -508,8 +515,11 @@ class FeishuBridgeRuntime {
   }
 
   private connect(): Promise<ActionResult> {
+    const version = this.identityVersion
+    const obsolete = () => this.disposed || version !== this.identityVersion
+    const cancelled = { ok: false, error: '连接已取消。' }
     const run = async (): Promise<ActionResult> => {
-      if (this.disposed) return { ok: false, error: '插件正在停止。' }
+      if (obsolete()) return cancelled
       this.setState('connecting')
       this.chatNames.clear()
       await this.closeChannel()
@@ -520,9 +530,11 @@ class FeishuBridgeRuntime {
         secret = (await this.orca.secrets.get(SECRET_KEY)) ?? ''
         if (secret) this.redactedSecrets.add(secret)
       } catch (error) {
+        if (obsolete()) return cancelled
         this.log(`读取密钥失败：${describeError(error)}`)
         return this.connectFailed('无法读取已保存的 App Secret。')
       }
+      if (obsolete()) return cancelled
       if (!appId) return this.connectFailed('请填写 App ID。')
       if (!secret) return this.connectFailed('请先保存 App Secret。')
 
@@ -552,6 +564,7 @@ class FeishuBridgeRuntime {
           // would also drop @all + @bot, so that combination reaches policy,
           // which refuses @all-only explicitly and allows a direct @bot.
           policy: { dmMode: 'open', requireMention: true, respondToMentionAll: true },
+          safety: CHANNEL_SAFETY,
           outbound: { textChunkLimit: 5000 },
           // The SDK logs the raw AxiosError on a failed tenant_access_token
           // request, including the request body with app_secret. Redact it
@@ -565,9 +578,9 @@ class FeishuBridgeRuntime {
         this.attachChannelHandlers(channel)
         await channel.connect()
         if (this.disposed || channel !== this.outbound) {
-          // The plugin stopped while we were connecting.
+          // 连接期间插件停止或应用身份已变更。
           await channel.disconnect().catch(() => {})
-          return { ok: false, error: '插件正在停止。' }
+          return cancelled
         }
       } catch (error) {
         try {
@@ -575,6 +588,7 @@ class FeishuBridgeRuntime {
         } catch {
           // Ignore cleanup failure.
         }
+        if (obsolete()) return cancelled
         return this.connectFailed(describeError(error))
       }
 
@@ -657,7 +671,7 @@ class FeishuBridgeRuntime {
       if (this.outbound !== channel) return
       const item = fromChannel(message, chatName)
       const decision = await this.bridge?.handleMessage(item)
-      if (decision && !decision.allowed && decision.reason !== 'duplicate') {
+      if (decision && !decision.allowed && decision.reason !== 'duplicate' && decision.reason !== 'pending') {
         this.logDrop(decision.reason)
       }
     })().catch((error) => this.log(`消息处理异常：${describeError(error)}`))
@@ -727,6 +741,14 @@ class FeishuBridgeRuntime {
     this.lastError = error === null ? null : this.redactSecrets(error)
     this.postStatus()
     void this.applyStatusBar()
+  }
+
+  private postConfig(): void {
+    try {
+      this.orca.panels.post('config.changed', this.configView())
+    } catch {
+      // 当前没有打开的面板。
+    }
   }
 
   private postStatus(): void {

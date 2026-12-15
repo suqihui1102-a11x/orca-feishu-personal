@@ -110,7 +110,34 @@ test('config is saved to storage and the app secret never comes back', async () 
     assert.equal(afterSecret.hasSecret, true)
     assert.equal(JSON.stringify(afterSecret).includes('super-secret'), false)
     assert.equal(host.data().secrets?.appSecret, 'super-secret')
+    const events = (name: string) => worker.posts.filter(p => p.event === name)
+      .map(p => (p.payload as { hasSecret: boolean }).hasSecret)
+    assert.equal(events('config.changed').at(-1), true)
+    const before = events('status.changed').length
+    await worker.request('secret.clear')
+    assert.equal(events('config.changed').at(-1), false)
+    const cleared = events('status.changed').slice(before)
+    assert.ok(cleared.length && cleared.every(value => value === false))
+    assert.doesNotMatch(JSON.stringify(worker.posts), /super-secret/)
     assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('两个面板并发保存个人字段时，修改间隔不恢复已关闭的轮询', async () => {
+  const host = mockHost({ storage: { config: { personalSelfAtEnabled: true } } })
+  const worker = await mountWorker(main, { host })
+  try {
+    const base = { appId: '', botName: 'Bot', groupsEnabled: false, dmAllowlist: [], groupAllowlist: [],
+      groupSenderAllowlist: [], showProgress: false, replyTimeoutMinutes: 2 }
+    await Promise.all([
+      worker.request('config.save', { ...base, personalSelfAtEnabled: false }),
+      worker.request('config.save', { ...base, personalPollIntervalSec: 30 })
+    ])
+    const saved = await worker.request('config.get') as unknown as Record<string, unknown>
+    assert.equal(saved.personalSelfAtEnabled, false)
+    assert.equal(saved.personalPollIntervalSec, 30)
   } finally {
     await worker.deactivate()
   }

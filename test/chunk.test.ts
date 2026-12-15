@@ -49,3 +49,20 @@ test('an open code fence is closed and reopened at a boundary', () => {
   }
   assert.ok(chunks.every((chunk) => bodyOf(chunk).length <= 400))
 })
+
+test('重开代码围栏和闭合标记都计入 4000 字符正文预算', () => {
+  const text = 'before\n```typescript\nfirst\n' + 'x'.repeat(3995) + '\n```\n'
+  const bodies = chunkText(text).map(bodyOf)
+  assert.ok(bodies.every(body => body.length <= 4000))
+  assert.equal(bodies.join('').match(/x/g)?.length, 3995)
+  assert.equal(bodies.join('').replaceAll('```\n```typescript\n', ''), text)
+})
+
+test('超长围栏信息和极小预算仍能推进并保留原文', () => {
+  for (const limit of [1, 8, 32]) {
+    const text = '```' + 'a'.repeat(100) + '\nvalue\n```'
+    const bodies = chunkText(text, limit).map(bodyOf)
+    assert.ok(bodies.every(body => body.length <= limit))
+    assert.equal(bodies.join(''), text)
+  }
+})

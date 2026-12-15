@@ -1,4 +1,4 @@
-import type { PersonalChatRule } from './config'
+import { STORAGE_KEYS, type PersonalChatRule } from './config'
 import type { JsonStorage } from './mapping'
 
 export interface ThreadSession {
@@ -24,9 +24,14 @@ export class ThreadSessions {
   constructor(private readonly storage: JsonStorage) {}
 
   async all(): Promise<ThreadSession[]> {
-    const rows = await this.storage.get('threadSessions')
+    const rows = await this.storage.get(STORAGE_KEYS.threadSessions)
     if (!Array.isArray(rows)) return []
-    return rows.filter(s => s?.rootMessageId && s.chatId && s.ownerId &&
+    return rows.filter(s => typeof s?.appId === 'string' && typeof s.botName === 'string' &&
+      typeof s.rootMessageId === 'string' && s.rootMessageId && typeof s.chatId === 'string' && s.chatId &&
+      typeof s.ownerId === 'string' && s.ownerId && typeof s.personal === 'boolean' &&
+      (s.threadId === undefined || typeof s.threadId === 'string') &&
+      (s.orcaChatId === null || typeof s.orcaChatId === 'string') &&
+      Number.isFinite(s.createdAt) && Number.isFinite(s.lastActiveAt) &&
       ['user', 'bot', 'owner-dm'].includes(s.replyAs) && ['active', 'paused'].includes(s.status))
   }
 
@@ -54,7 +59,7 @@ export class ThreadSessions {
           row.chatId === updated.chatId && row.threadId === updated.threadId)) {
         throw new Error('话题已有其他绑定')
       }
-      await this.storage.set('threadSessions', [updated, ...rest]
+      await this.storage.set(STORAGE_KEYS.threadSessions, [updated, ...rest]
         .sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 500))
       return updated
     })

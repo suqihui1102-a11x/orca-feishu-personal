@@ -31,11 +31,27 @@ await build({
   plugins: [{
     name: 'public-sdk-bundle',
     setup(builder) {
+      let checked = false
       builder.onLoad({ filter: /[\\/]@larksuiteoapi[\\/]node-sdk[\\/](lib|es)[\\/]index\.js$/ }, async ({ path }) => {
         const source = await readFile(path, 'utf8')
-        const contents = source.replace(/\/\*\*[\s\S]*?\*\//g, '')
-          .replace(/^\s*this\.people_\w+ = \{\};\s*$/gm, '')
+        // 固定版本的两个入口结构相同。升级 SDK 时必须重新核对裁剪范围。
+        let docs = 0
+        let namespaces = 0
+        const contents = source.replace(/\/\*\*[\s\S]*?\*\//g, () => {
+          docs++
+          return ''
+        }).replace(/^\s*this\.people_\w+ = \{\};\s*$/gm, () => {
+          namespaces++
+          return ''
+        })
+        if (docs !== 4045 || namespaces !== 3) {
+          throw new Error(`SDK 裁剪数量异常：文档 ${docs}/4045，命名空间 ${namespaces}/3，请检查 ${path}`)
+        }
+        checked = true
         return { contents, loader: 'js' }
+      })
+      builder.onEnd(() => {
+        if (!checked) throw new Error('未匹配到 SDK 入口，请检查 public-sdk-bundle 裁剪规则')
       })
     }
   }],
