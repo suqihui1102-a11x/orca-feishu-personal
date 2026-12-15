@@ -94,7 +94,7 @@ const DOMAINS = {
 } as const
 const LARK_DOMAIN = 'accounts.larksuite.com'
 const APP_PRESET = {
-  name: 'Feishu Bridge',
+  name: 'Feishu Bridge Personal',
   desc: 'Connect Feishu / Lark messages to an Orca Bot chat'
 } as const
 // `preset: false` keeps the created app on the minimal base: only the scopes
@@ -256,7 +256,7 @@ export class QrAuthManager {
     const options: QrRegisterOptions = {
       domain: DOMAINS[domain],
       larkDomain: LARK_DOMAIN,
-      source: 'feishu-bridge',
+      source: 'feishu-bridge-personal',
       appPreset: { ...APP_PRESET },
       addons: {
         preset: false,

@@ -7,7 +7,7 @@ import {
   type LarkLogLevel
 } from '../src/logger'
 
-const APP_ID = 'cli_a1b2c3d4e5f6'
+const APP_ID = 'cli_app_example'
 const APP_SECRET = 'SUPER_SECRET_VALUE_do_not_log_0123456789'
 const TOKEN_BODY = JSON.stringify({ app_id: APP_ID, app_secret: APP_SECRET })
 

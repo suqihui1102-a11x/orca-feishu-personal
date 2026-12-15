@@ -1,7 +1,7 @@
 /** @jsxImportSource preact */
 import { useState } from 'preact/hooks'
 import type { JSX } from 'preact'
-import { REPLY_TIMEOUT_MINUTES } from '../config'
+import { REPLY_TIMEOUT_MINUTES, type PersonalChatRule } from '../config'
 import type { BotView, ConfigView, LastRefused, StatusView } from '../protocol'
 import { Alert, Card, Chevron, EmptyState, Field, StatusPill, Switch } from './components'
 import {
@@ -12,7 +12,7 @@ import {
   type DraftConfig
 } from './state'
 
-export type SettingsTab = 'connect' | 'access' | 'app'
+export type SettingsTab = 'connect' | 'access' | 'personal' | 'app'
 
 export interface SettingsProps {
   config: ConfigView
@@ -79,9 +79,9 @@ export function Settings(props: SettingsProps): JSX.Element {
         <div class="hero-head">
           <div class="hero-head-text">
             <div class="hero-title-row">
-              <h1 class="hero-title">Feishu Bridge</h1>
+              <h1 class="hero-title">Feishu Bridge Personal</h1>
               <StatusPill tone={CONNECTION_TONE[state]} dot>
-                {CONNECTION_LABEL[state]}
+                Bot WS · {CONNECTION_LABEL[state]}
               </StatusPill>
               {textDirty ? <span class="badge badge-warn">未保存</span> : null}
             </div>
@@ -131,7 +131,7 @@ export function Settings(props: SettingsProps): JSX.Element {
 
         {missingCredentials ? (
           <p class="field-hint">
-            {config.appId.trim() ? 'App Secret 未保存。' : 'App ID 未保存。'}请到「应用」标签页补全。
+            {config.appId.trim() ? 'App Secret 未保存。' : 'App ID 未保存。'}Bot 功能需补全凭据，本人话题可单独运行。
           </p>
         ) : null}
         {status?.error ? <Alert>最近错误：{status.error}</Alert> : null}
@@ -143,6 +143,7 @@ export function Settings(props: SettingsProps): JSX.Element {
           [
             ['connect', '连接'],
             ['access', '访问控制'],
+            ['personal', '个人自 @'],
             ['app', '应用']
           ] as [SettingsTab, string][]
         ).map(([id, label]) => (
@@ -161,6 +162,7 @@ export function Settings(props: SettingsProps): JSX.Element {
 
       {props.tab === 'connect' ? <ConnectionTab {...props} /> : null}
       {props.tab === 'access' ? <AccessTab {...props} /> : null}
+      {props.tab === 'personal' ? <PersonalTab {...props} /> : null}
       {props.tab === 'app' ? <AppTab {...props} /> : null}
 
       <p class="footnote">
@@ -357,7 +359,7 @@ function AccessTab(props: SettingsProps): JSX.Element {
             class="textarea"
             rows={4}
             value={draft.dmAllowlist}
-            placeholder="ou_xxxxxxxxxxxxxxxx"
+            placeholder="ou_owner_example"
             onInput={(event) => onDraftChange({ dmAllowlist: event.currentTarget.value })}
           />
         </Field>
@@ -376,7 +378,7 @@ function AccessTab(props: SettingsProps): JSX.Element {
             class="textarea"
             rows={4}
             value={draft.groupAllowlist}
-            placeholder="oc_xxxxxxxxxxxxxxxx"
+            placeholder="oc_group_example"
             disabled={!draft.groupsEnabled}
             onInput={(event) => onDraftChange({ groupAllowlist: event.currentTarget.value })}
           />
@@ -390,7 +392,7 @@ function AccessTab(props: SettingsProps): JSX.Element {
             class="textarea"
             rows={4}
             value={draft.groupSenderAllowlist}
-            placeholder="ou_xxxxxxxxxxxxxxxx"
+            placeholder="ou_owner_example"
             disabled={!draft.groupsEnabled}
             onInput={(event) =>
               onDraftChange({ groupSenderAllowlist: event.currentTarget.value })
@@ -410,12 +412,13 @@ function AccessTab(props: SettingsProps): JSX.Element {
               onChange={(event) =>
                 onAutoSave({
                   groupReplyMode:
-                    event.currentTarget.value === 'owner-dm' ? 'owner-dm' : 'in-place'
+                    event.currentTarget.value as DraftConfig['groupReplyMode']
                 })
               }
             >
-              <option value="in-place">群内回复（默认）</option>
-              <option value="owner-dm">私聊触发者（群内不回复）</option>
+              <option value="in-place">群内回复 (in-place)</option>
+              <option value="thread">话题回复 (thread)</option>
+              <option value="owner-dm">仅私聊发送者 (owner-dm)</option>
             </select>
             <Chevron />
           </div>
@@ -533,6 +536,75 @@ function AppTab(props: SettingsProps): JSX.Element {
         <Alert tone="warning">
           预填的 addons 依赖平台灰度；未开启时会被静默忽略。创建后请在开放平台核对权限、事件订阅方式（选择「使用长连接接收事件」）等配置。
         </Alert>
+      </Card>
+    </>
+  )
+}
+
+function PersonalTab({ draft, status, onDraftChange }: SettingsProps): JSX.Element {
+  const rules = draft.personalChats
+  const setRules = (personalChats: PersonalChatRule[]) => onDraftChange({ personalChats })
+  const update = (i: number, patch: Partial<PersonalChatRule>) =>
+    setRules(rules.map((rule, j) => i === j ? { ...rule, ...patch } : rule))
+  const state = status?.pollerState ?? 'off'
+  return (
+    <>
+      <Card title="个人自 @（lark-cli）" description="仅处理白名单会话中本人发出的消息。保存后生效。"
+        actions={<StatusPill dot tone={state === 'running' ? 'success' : state === 'error' ? 'danger' : 'neutral'}>
+          User Poller · {{ running: '运行中', error: '异常', off: '已关闭' }[state]}
+        </StatusPill>}>
+        {status?.pollerError && <Alert>最近错误：{status.pollerError}</Alert>}
+        <Switch label="启用个人自 @" checked={draft.personalSelfAtEnabled}
+          onChange={personalSelfAtEnabled => onDraftChange({ personalSelfAtEnabled })}
+          hint="使用本机 lark-cli 的用户授权，与 Bot WS 独立。请先在「连接」选择 Orca Bot。" />
+        <Field label="Owner open_id" htmlFor="personal-owner">
+          <input id="personal-owner" class="input" value={draft.ownerOpenId} placeholder="ou_owner_example"
+            onInput={e => onDraftChange({ ownerOpenId: e.currentTarget.value })} />
+        </Field>
+        <Field label="轮询间隔（秒）" htmlFor="personal-interval" hint="5–120 秒；空闲时降低轮询频率。">
+          <input id="personal-interval" class="input" type="number" min="5" max="120"
+            value={draft.personalPollIntervalSec}
+            onInput={e => onDraftChange({ personalPollIntervalSec: Number(e.currentTarget.value) })} />
+        </Field>
+      </Card>
+      <Card title="会话白名单" description="每个 chat_id 一条规则。本人话题需要 im:message.send_as_user。"
+        actions={<button type="button" class="btn btn-sm" onClick={() => setRules([...rules, {
+          chatId: '', chatType: 'group', replyAs: 'bot', followUp: 'owner'
+        }])}>添加会话</button>}>
+        {!rules.length && <p class="field-hint">列表为空，尚未监听任何会话。</p>}
+        {rules.map((rule, i) => (
+          <fieldset class="personal-rule" key={i}>
+            <legend>会话 {i + 1}</legend>
+            <div class="personal-row">
+              <input class="input" aria-label="chat_id" value={rule.chatId} placeholder="oc_group_example"
+                onInput={e => update(i, { chatId: e.currentTarget.value })} />
+              <button class="btn btn-sm" type="button"
+                onClick={() => setRules(rules.filter((_, j) => i !== j))}>移除</button>
+            </div>
+            <div class="personal-options">
+              <select class="select" aria-label="会话类型" value={rule.chatType}
+                onChange={e => update(i, { chatType: e.currentTarget.value as PersonalChatRule['chatType'] })}>
+                <option value="group">群聊 group</option>
+                <option value="p2p">私聊 p2p</option>
+              </select>
+              <select class="select" aria-label="回复身份" value={rule.replyAs}
+                onChange={e => update(i, { replyAs: e.currentTarget.value as PersonalChatRule['replyAs'] })}>
+                <option value="bot">Bot 话题</option>
+                <option value="owner-dm">仅私聊我</option>
+                <option value="user">本人话题</option>
+              </select>
+              <select class="select" aria-label="话题续聊" value={rule.followUp}
+                onChange={e => update(i, { followUp: e.currentTarget.value as PersonalChatRule['followUp'] })}>
+                <option value="owner">话题内自动续聊</option>
+                <option value="explicit">每次需 @</option>
+              </select>
+            </div>
+            {rule.chatType === 'p2p' && <Field label="私聊前缀（可选）" hint="末尾空格会保留。">
+              <input class="input" aria-label="私聊前缀" placeholder="/orca " value={rule.p2pPrefix ?? ''}
+                onInput={e => update(i, { p2pPrefix: e.currentTarget.value })} />
+            </Field>}
+          </fieldset>
+        ))}
       </Card>
     </>
   )

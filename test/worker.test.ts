@@ -3,6 +3,9 @@
 // test loader only allows relative imports and "orca", so import the bundle:
 // the sources import @larksuite/channel and cannot load there directly.
 import test from 'node:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { mockHost, mountWorker } from 'orca/testing'
 import type { ActionResult } from '../src/protocol'
@@ -42,13 +45,17 @@ function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
 
 const EMPTY_CONFIG = {
   appId: '',
-  domain: 'feishu',
+  domain: 'feishu' as const,
   botName: '',
   dmAllowlist: [],
   groupsEnabled: false,
   groupAllowlist: [],
   groupSenderAllowlist: [],
-  groupReplyMode: 'in-place',
+  groupReplyMode: 'in-place' as const,
+  ownerOpenId: '',
+  personalSelfAtEnabled: false,
+  personalPollIntervalSec: 8,
+  personalChats: [],
   routableBots: [],
   onItReaction: true,
   showProgress: false,
@@ -290,7 +297,7 @@ test('a failed qr.start writes no secret and leaves the config unchanged', async
   }
 })
 
-test('the status bar tooltip follows the live summary and feishu.status refreshes it', async () => {
+test('the status bar tooltip follows the live summary and feishu-personal.status refreshes it', async () => {
   const host = mockHost({ results: { 'secrets.protection': { status: 'os-keyring' } } })
   const worker = await mountWorker(main, { host })
   try {
@@ -304,7 +311,7 @@ test('the status bar tooltip follows the live summary and feishu.status refreshe
       showProgress: false,
       replyTimeoutMinutes: 2
     })
-    const answer = await worker.command('feishu.status')
+    const answer = await worker.command('feishu-personal.status')
     assert.match(String(answer), /Bot：TestBot/)
     const updates = host.callsOf('statusBar.update') as Array<{ tooltip?: string }>
     const tooltip = updates.at(-1)?.tooltip ?? ''
@@ -335,7 +342,7 @@ test('saving config refreshes the status bar tooltip immediately', async () => {
     })) as { ok: boolean }
     assert.equal(saved.ok, true)
 
-    // No explicit feishu.status command: the save itself refreshes the bar.
+    // No explicit feishu-personal.status command: the save itself refreshes the bar.
     await waitFor(() => {
       const updates = host.callsOf('statusBar.update') as Array<{ tooltip?: string }>
       return (updates.at(-1)?.tooltip ?? '').includes('Bot：StatusBot')
@@ -390,3 +397,48 @@ test('qr.cancel is safe for a session that is not open', async () => {
     await worker.deactivate()
   }
 })
+
+test('Bot WS 未连接时用户轮询仍能处理 /status，子进程只使用临时目录里的假 CLI',
+  { skip: process.platform === 'win32' }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'personal-worker-'))
+    const path = process.env.PATH
+    const command = process.env.ORCA_CLI_COMMAND
+    const startedAt = Date.now() - 10_000
+    const cursorKey = JSON.stringify(['', 'ou_owner_example', 'oc_group_example', 'group'])
+    const host = mockHost({ storage: { personalCursors: { [cursorKey]: { start: startedAt, at: startedAt } } } })
+    const worker = await mountWorker(main, { host })
+    try {
+      writeFileSync(join(dir, 'lark-cli'), `#!/bin/sh
+case "$2" in
+  +chat-messages-list)
+    echo '{"ok":true,"identity":"user","data":{"messages":[{"message_id":"om_example","create_time":"'"$8"'","msg_type":"text","sender":{"id":"ou_owner_example","sender_type":"user"},"content":"@_user_1 /status","mentions":[{"key":"@_user_1","id":"ou_owner_example"}]}]}}' ;;
+  +messages-reply)
+    read -r line
+    [ "$line" = '[Orca · TestBot]' ] || exit 1
+    echo '{"ok":true,"identity":"user","data":{"message_id":"om_sent","thread_id":"omt_example"}}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 })
+      process.env.PATH = dir
+      process.env.ORCA_CLI_COMMAND = join(dir, 'unused-orca')
+      const saved = await worker.request('config.save', {
+        ...EMPTY_CONFIG, botName: 'TestBot', personalSelfAtEnabled: true, ownerOpenId: 'ou_owner_example',
+        personalChats: [{ chatId: 'oc_group_example', chatType: 'group', replyAs: 'user', followUp: 'owner' }]
+      })
+      assert.equal((saved as ActionResult).ok, true)
+      await waitFor(() => JSON.stringify(host.data().storage.messageState ?? {}).includes('om_sent'))
+      await worker.request('bridge.disconnect')
+      const status = await worker.request('status.get') as { state: string; pollerState: string }
+      assert.equal(status.state, 'disconnected')
+      assert.equal(status.pollerState, 'running')
+      const tooltip = (host.callsOf('statusBar.update') as Array<{ tooltip: string }>).at(-1)!.tooltip
+      assert.match(tooltip, /Bot WS 未连接.*User Poller running/)
+    } finally {
+      await worker.deactivate()
+      if (path === undefined) delete process.env.PATH
+      else process.env.PATH = path
+      if (command === undefined) delete process.env.ORCA_CLI_COMMAND
+      else process.env.ORCA_CLI_COMMAND = command
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })

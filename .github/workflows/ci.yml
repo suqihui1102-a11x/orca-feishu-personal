@@ -30,7 +30,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Check dist bundles match src/
-        run: git diff --exit-code -- dist/main.mjs dist/panel.html dist/panel.js dist/panel.css
+        run: git diff --exit-code -- dist/main.mjs dist/panel.html dist/panel.js dist/panel.css dist/LICENSE.preact
 
   # Unit tests that do not need the Orca CLI or its test host. test:ci
   # discovers them (scripts/test-ci.mjs); worker.test.ts

@@ -1,3 +1,6 @@
+import { fromChannel } from './incoming'
+import { LarkCli } from './lark-cli'
+import { UserPollSource } from './user-poller'
 // Orca plugin worker. One Feishu long connection per app, one bridge per worker.
 // All Orca Bot work goes through the local `orca` CLI (src/cli.ts); see src/bridge.ts
 // for the per-Feishu-chat loop.
@@ -9,12 +12,11 @@ import {
 } from '@larksuite/channel'
 // `Domain` is the numeric enum the channel SDK expects (Feishu = 0, Lark = 1);
 // `@larksuite/channel` re-exports neither, so it comes from the node SDK.
-import { Domain } from '@larksuiteoapi/node-sdk'
+import { Client, Domain } from '@larksuiteoapi/node-sdk'
 import {
   Bridge,
   describeError,
-  type ChannelPort,
-  type IncomingMessage
+  type ChannelPort
 } from './bridge'
 import { createOrcaCli, sanitizeCliText, type BotInfo, type OrcaCli } from './cli'
 import {
@@ -48,7 +50,7 @@ import type {
   StatusView
 } from './protocol'
 
-const STATUS_BAR_ID = 'feishu'
+const STATUS_BAR_ID = 'feishu-personal'
 const STATUS_BAR_ICON = 'bot' as const
 
 const STATUS_BAR: Record<ConnectionState, { text: string; tone: 'neutral' | 'accent' | 'success' | 'danger' }> = {
@@ -107,7 +109,14 @@ class FeishuBridgeRuntime {
 
   private channel: LarkChannel | null = null
   private bridge: Bridge | null = null
-  private connectedAppId = ''
+  private readonly storage: JsonStorage
+  private readonly userCli = new LarkCli()
+  private botClient?: Client
+  private outbound?: LarkChannel
+  private poller?: UserPollSource
+  private pollerState: StatusView['pollerState'] = 'off'
+  private pollerError: string | null = null
+  private pollerConfig = ''
   private connectChain: Promise<ActionResult> = Promise.resolve({ ok: true })
   private disposed = false
   private loggedDrop = 0
@@ -118,6 +127,7 @@ class FeishuBridgeRuntime {
       get: (key) => orca.storage.get(key),
       set: (key, value) => orca.storage.set(key, value as JsonValue)
     }
+    this.storage = storage
     this.mappings = new MappingStore(storage)
     this.qrAuth = new QrAuthManager({
       register: qrRuntimeOverrides.register,
@@ -144,15 +154,15 @@ class FeishuBridgeRuntime {
     })
 
     // The two palette commands behind `contributes.commands`. The status bar
-    // item runs `feishu.reconnect`, so clicking it acts immediately. Orca
+    // item runs `feishu-personal.reconnect`, so clicking it acts immediately. Orca
     // discards a command's return string in that path; the visible feedback is
     // the status-bar text and tooltip, which `setState` refreshes.
-    orca.commands.register('feishu.reconnect', async () => {
+    orca.commands.register('feishu-personal.reconnect', async () => {
       const result = await this.connect()
       await this.applyStatusBar()
       return result.ok ? 'Feishu：已发起重新连接。' : `Feishu：${result.error ?? '连接失败。'}`
     })
-    orca.commands.register('feishu.status', async () => {
+    orca.commands.register('feishu-personal.status', async () => {
       // Refresh the visible tooltip as well as returning text for the command
       // palette / CLI. The log line carries no secret.
       await this.applyStatusBar()
@@ -172,12 +182,14 @@ class FeishuBridgeRuntime {
     if (this.config.appId && this.hasSecret) {
       void this.connect().catch(() => {})
     } else {
+      this.syncPoller()
       this.setState('disconnected')
     }
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
+    this.poller?.stop()
     this.qrAuth.cancelAll()
     this.bridge?.stop()
     this.bridge = null
@@ -213,6 +225,8 @@ class FeishuBridgeRuntime {
   private statusView(): StatusView {
     return {
       state: this.state,
+      pollerState: this.pollerState,
+      pollerError: this.pollerError,
       error: this.lastError,
       lastRefused: this.lastRefused,
       appId: this.config.appId,
@@ -226,14 +240,19 @@ class FeishuBridgeRuntime {
     const bot = this.config.botName.trim() || '未选择'
     const appId = this.config.appId.trim() || '未配置'
     const error = this.lastError ? `；最近错误：${this.lastError}` : ''
-    return `Feishu Bridge：${CONNECTION_LABEL[this.state]}；Bot：${bot}；App ID：${appId}；密钥：${
+    return `Feishu Bridge Personal：Bot WS ${CONNECTION_LABEL[this.state]}；${this.pollSummary()}；Bot：${bot}；App ID：${appId}；密钥：${
       this.hasSecret ? '已保存' : '未保存'
     }${error}`
   }
 
   private async saveConfig(input: ConfigInput): Promise<ActionResult> {
     const previousAppId = this.config.appId
-    this.config = normalizeConfig({
+    const previousDomain = this.config.domain
+    const next = normalizeConfig({
+      personalChats: input?.personalChats ?? this.config.personalChats,
+      ownerOpenId: input?.ownerOpenId ?? this.config.ownerOpenId,
+      personalSelfAtEnabled: input?.personalSelfAtEnabled ?? this.config.personalSelfAtEnabled,
+      personalPollIntervalSec: input?.personalPollIntervalSec ?? this.config.personalPollIntervalSec,
       appId: input?.appId,
       // The manual form does not edit the domain; keep whatever the QR flow set.
       domain: input?.domain ?? this.config.domain,
@@ -249,7 +268,13 @@ class FeishuBridgeRuntime {
       replyTimeoutMinutes: input?.replyTimeoutMinutes
     })
     try {
-      await this.orca.storage.set(STORAGE_KEYS.config, this.config as unknown as JsonValue)
+      if (input?.personalChats && next.personalChats.length !== input.personalChats.length) {
+        return { ok: false, error: '请填写有效且不重复的 chat_id 和完整规则。' }
+      }
+      await this.orca.storage.set(STORAGE_KEYS.config, next as unknown as JsonValue)
+      if (previousAppId !== next.appId || this.config.domain !== next.domain) this.resetIdentity()
+      this.config = next
+      this.syncPoller()
     } catch (error) {
       this.log(`保存配置失败：${describeError(error)}`)
       return { ok: false, error: '保存配置失败，请查看插件日志。' }
@@ -264,6 +289,7 @@ class FeishuBridgeRuntime {
     // instead of waiting for the next connection-state transition.
     void this.applyStatusBar()
     if (
+      (previousDomain !== next.domain && !!this.channel && !input.skipReconnect) ||
       shouldReconnectOnSave({
         hasChannel: this.channel !== null,
         previousAppId,
@@ -304,6 +330,9 @@ class FeishuBridgeRuntime {
   private async clearSecret(): Promise<ActionResult> {
     try {
       await this.orca.secrets.delete(SECRET_KEY)
+      this.resetIdentity()
+      await this.disconnect()
+      this.syncPoller()
       this.hasSecret = false
       this.postStatus()
       return { ok: true, hasSecret: false }
@@ -341,6 +370,7 @@ class FeishuBridgeRuntime {
     const groupSenderAllowlist = result.userOpenId
       ? normalizeStringList([...this.config.groupSenderAllowlist, result.userOpenId])
       : this.config.groupSenderAllowlist
+    this.resetIdentity()
     this.config = normalizeConfig({
       ...this.config,
       appId: result.appId,
@@ -382,12 +412,105 @@ class FeishuBridgeRuntime {
     }
   }
 
+  private resetIdentity() {
+    this.bridge?.stop()
+    this.bridge = null
+    this.botClient = undefined
+    this.outbound = undefined
+    this.poller?.stop()
+    this.poller = undefined
+    this.pollerConfig = ''
+    this.pollerState = 'off'
+    this.pollerError = null
+  }
+
+  private ensureBridge(): Bridge {
+    if (this.bridge) return this.bridge
+    const outbound = () => {
+      if (!this.outbound) throw new Error('Bot 客户端未配置')
+      return this.outbound
+    }
+    const port: ChannelPort = {
+      send: (chatId, input, options) => outbound().send(chatId, input, options),
+      updateCard: (messageId, card) => outbound().updateCard(messageId, card),
+      recallMessage: (messageId) => outbound().recallMessage(messageId),
+      addReaction: (messageId, emoji) => outbound().addReaction(messageId, emoji),
+      // Remove by the exact reaction id returned from addReaction. The
+      // `removeReactionByEmoji` helper lists reactions first, which needs a
+      // read scope the QR flow deliberately does not request.
+      removeReaction: async (messageId, reactionId) => {
+        await outbound().removeReaction(messageId, reactionId)
+      }
+    }
+    this.bridge = new Bridge({
+      gateway: this.cli,
+      botClient: () => this.botClient,
+      userCli: this.userCli,
+      userReferences: new ReferenceExpander(this.userCli),
+      onUserError: error => this.setPollStatus(error),
+      channel: port,
+      mappings: this.mappings,
+      getConfig: () => this.config,
+      log: (message) => this.log(message),
+      onRefused: (refused) => this.recordRefused(refused),
+      dedup: this.dedup,
+      references: new ReferenceExpander({
+        fetchRawMessage: (messageId) => outbound().fetchRawMessage(messageId)
+      })
+    })
+    return this.bridge
+  }
+
+  private pollSummary() {
+    return 'User Poller ' + this.pollerState + (this.pollerError ? ' · ' + this.pollerError : '')
+  }
+
+  private setPollStatus(error: string | null) {
+    this.pollerState = error ? 'error' : this.poller ? 'running' : 'off'
+    if (error) {
+      this.pollerError = this.redactSecrets(sanitizeCliText(error, 120))
+      this.log(this.pollSummary())
+    }
+    this.postStatus()
+    void this.applyStatusBar()
+  }
+
+  private syncPoller() {
+    const config = this.config
+    const key = JSON.stringify([config.appId, config.ownerOpenId, config.personalChats,
+      config.personalPollIntervalSec, config.personalSelfAtEnabled])
+    if (key === this.pollerConfig && (this.poller || !config.personalSelfAtEnabled)) return
+    this.pollerConfig = key
+    this.poller?.stop()
+    this.poller = undefined
+    this.pollerError = null
+    if (!config.personalSelfAtEnabled) return this.setPollStatus(null)
+    if (!/^ou_[a-zA-Z0-9_-]+$/.test(config.ownerOpenId) || !config.personalChats.length) {
+      return this.setPollStatus('请配置 Owner open_id 和会话白名单')
+    }
+    try {
+      const bridge = this.ensureBridge()
+      this.poller = new UserPollSource({
+        config, storage: this.storage, threads: this.mappings.threads, cli: this.userCli,
+        botOpenId: () => {
+          // WS 尚未完成身份解析时 SDK 会抛错，不能阻塞本人轮询。
+          try { return this.outbound?.getBotIdentity().openId } catch { return undefined }
+        },
+        accept: message => bridge.handleMessage(message),
+        seed: ids => this.mappings.messages.seed(ids),
+        status: error => this.setPollStatus(error)
+      })
+      this.setPollStatus(null)
+      this.poller.start()
+    } catch (error) {
+      this.setPollStatus(describeError(error))
+    }
+  }
+
   private connect(): Promise<ActionResult> {
     const run = async (): Promise<ActionResult> => {
       if (this.disposed) return { ok: false, error: '插件正在停止。' }
       this.setState('connecting')
-      this.bridge?.stop()
-      this.bridge = null
       this.chatNames.clear()
       await this.closeChannel()
 
@@ -403,23 +526,25 @@ class FeishuBridgeRuntime {
       if (!appId) return this.connectFailed('请填写 App ID。')
       if (!secret) return this.connectFailed('请先保存 App Secret。')
 
-      let cli: OrcaCli
       try {
-        cli = this.cli
+        this.ensureBridge()
       } catch (error) {
         return this.connectFailed(describeError(error))
       }
 
       let channel: LarkChannel | null = null
       try {
+        const domain = this.config.domain === 'lark' ? Domain.Lark : Domain.Feishu
+        const logger = createRedactingLogger({ secrets: [secret, ...this.redactedSecrets] })
+        this.botClient = new Client({ appId, appSecret: secret, domain, logger, loggerLevel: 0 })
         channel = createLarkChannel({
           appId,
           appSecret: secret,
           // `createLarkChannel` takes the Domain enum; `registerApp` takes a
           // host string. Do not mix the two shapes up.
-          domain: this.config.domain === 'lark' ? Domain.Lark : Domain.Feishu,
+          domain,
           transport: 'websocket',
-          source: 'orca-feishu-bridge',
+          source: 'orca-feishu-bridge-personal',
           resolveSenderNames: true,
           // The bridge applies its own allowlists. requireMention drops group
           // messages without a direct @bot before they reach us, including
@@ -432,12 +557,14 @@ class FeishuBridgeRuntime {
           // request, including the request body with app_secret. Redact it
           // structurally, and ask for LoggerLevel.fatal (0) as well; the SDK's
           // inner Client falls back to info for 0, so the logger still matters.
-          logger: createRedactingLogger({ secrets: [secret, ...this.redactedSecrets] }),
+          logger,
           loggerLevel: 0 as never
         })
+        this.outbound = channel
+        this.syncPoller()
         this.attachChannelHandlers(channel)
         await channel.connect()
-        if (this.disposed) {
+        if (this.disposed || channel !== this.outbound) {
           // The plugin stopped while we were connecting.
           await channel.disconnect().catch(() => {})
           return { ok: false, error: '插件正在停止。' }
@@ -452,31 +579,6 @@ class FeishuBridgeRuntime {
       }
 
       this.channel = channel
-      this.connectedAppId = appId
-      const port: ChannelPort = {
-        send: (chatId, input, options) => channel!.send(chatId, input, options),
-        updateCard: (messageId, card) => channel!.updateCard(messageId, card),
-        recallMessage: (messageId) => channel!.recallMessage(messageId),
-        addReaction: (messageId, emoji) => channel!.addReaction(messageId, emoji),
-        // Remove by the exact reaction id returned from addReaction. The
-        // `removeReactionByEmoji` helper lists reactions first, which needs a
-        // read scope the QR flow deliberately does not request.
-        removeReaction: async (messageId, reactionId) => {
-          await channel!.removeReaction(messageId, reactionId)
-        }
-      }
-      this.bridge = new Bridge({
-        gateway: cli,
-        channel: port,
-        mappings: this.mappings,
-        getConfig: () => this.config,
-        log: (message) => this.log(message),
-        onRefused: (refused) => this.recordRefused(refused),
-        dedup: this.dedup,
-        references: new ReferenceExpander({
-          fetchRawMessage: (messageId) => channel!.fetchRawMessage(messageId)
-        })
-      })
       this.setState('connected')
       return { ok: true }
     }
@@ -488,8 +590,6 @@ class FeishuBridgeRuntime {
 
   private disconnect(): Promise<ActionResult> {
     const run = async (): Promise<ActionResult> => {
-      this.bridge?.stop()
-      this.bridge = null
       await this.closeChannel()
       this.setState('disconnected')
       return { ok: true }
@@ -511,6 +611,7 @@ class FeishuBridgeRuntime {
   }
 
   private connectFailed(error: string): ActionResult {
+    this.syncPoller()
     const message = this.redactSecrets(sanitizeCliText(error)) || '连接失败。'
     this.setState('error', message)
     return { ok: false, error: message }
@@ -519,22 +620,22 @@ class FeishuBridgeRuntime {
   private attachChannelHandlers(channel: LarkChannel): void {
     channel.on('message', (message) => this.onMessage(channel, message))
     channel.on('error', (error) => {
-      if (this.disposed) return
+      if (this.disposed || channel !== this.outbound) return
       this.setState('error', sanitizeCliText(error.message) || 'Feishu 连接错误。')
     })
     channel.on('reconnecting', () => {
-      if (this.disposed) return
+      if (this.disposed || channel !== this.outbound) return
       // The SDK owns reconnection; never open a second channel here.
       this.setState('connecting')
     })
     channel.on('reconnected', () => {
-      if (this.disposed) return
+      if (this.disposed || channel !== this.outbound) return
       this.setState('connected')
     })
   }
 
   private onMessage(channel: LarkChannel, message: NormalizedMessage): void {
-    if (this.disposed || !this.bridge) return
+    if (this.disposed || !this.bridge || this.outbound !== channel) return
     if (!message?.messageId || !message.chatId) return
 
     try {
@@ -553,26 +654,8 @@ class FeishuBridgeRuntime {
       ) {
         chatName = await this.resolveChatName(channel, message.chatId)
       }
-      const item: IncomingMessage = {
-        messageId: message.messageId,
-        chatId: message.chatId,
-        chatType: message.chatType,
-        senderId: message.senderId,
-        senderName: message.senderName,
-        chatName,
-        // A merge_forward message's SDK content is an already-expanded
-        // <forwarded_messages> block that can carry display names and ids.
-        // Drop it: the bridge expands the record itself with anonymized
-        // senders and its own limits.
-        content: message.rawContentType === 'merge_forward' ? '' : message.content,
-        senderType: message.senderType,
-        rawContentType: message.rawContentType,
-        mentionedBot: message.mentionedBot === true,
-        mentionAll: message.mentionAll === true,
-        senderIsBot: message.senderIsBot === true,
-        parentId: message.replyToMessageId,
-        createTime: message.createTime
-      }
+      if (this.outbound !== channel) return
+      const item = fromChannel(message, chatName)
       const decision = await this.bridge?.handleMessage(item)
       if (decision && !decision.allowed && decision.reason !== 'duplicate') {
         this.logDrop(decision.reason)
@@ -665,7 +748,7 @@ class FeishuBridgeRuntime {
       ? ` · 错误：${truncateUtf16(sanitizeCliText(this.lastError), 100)}`
       : ''
     return truncateUtf16(
-      `Feishu Bridge · ${CONNECTION_LABEL[this.state]} · Bot：${bot}${error}`,
+      `Feishu Bridge Personal · Bot WS ${CONNECTION_LABEL[this.state]} · ${this.pollSummary()} · Bot：${bot}${error}`,
       180
     )
   }
@@ -675,9 +758,10 @@ class FeishuBridgeRuntime {
     try {
       await this.orca.host.call('statusBar.update', {
         id: STATUS_BAR_ID,
-        text: entry.text,
+        text: this.pollerState === 'off' ? entry.text
+          : 'Bot ' + CONNECTION_LABEL[this.state] + ' · 本人' + (this.pollerState === 'error' ? '异常' : '轮询中'),
         icon: STATUS_BAR_ICON,
-        tone: entry.tone,
+        tone: this.pollerState === 'error' ? 'danger' : entry.tone,
         tooltip: this.statusBarTooltip()
       })
     } catch {

@@ -1310,3 +1310,35 @@ code,
     transition-duration: 0.01ms !important;
   }
 }
+
+.personal-rule {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 12px;
+  border: 1px solid var(--orca-border);
+  border-radius: 8px;
+}
+
+.personal-rule legend {
+  color: var(--orca-muted-foreground);
+  font-size: 12px;
+  padding: 0 5px;
+}
+
+.personal-row, .personal-options {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.personal-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 142px), 1fr));
+}
+
+.personal-options .select {
+  appearance: auto;
+  padding-right: 4px;
+}

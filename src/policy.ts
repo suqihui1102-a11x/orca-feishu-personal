@@ -12,7 +12,8 @@
 // (the bridge then treats it as read-only reference material).
 // A missing or unexpected `sender_type`/`message_type` fails closed instead of
 // being treated as a normal text message from a user.
-import type { BridgeConfig } from './config'
+import type { IncomingMessage } from './incoming'
+import type { BridgeConfig, PersonalChatRule } from './config'
 
 export type RefusalReason =
   | 'bot_sender'
@@ -22,6 +23,9 @@ export type RefusalReason =
   | 'empty_text'
   | 'stale'
   | 'duplicate'
+  | 'pending'
+  | 'paused'
+  | 'not_owner'
   | 'group_disabled'
   | 'group_not_allowed'
   | 'group_sender_not_allowed'
@@ -73,10 +77,50 @@ export function isAllowlistRefusal(reason: RefusalReason): boolean {
   return ALLOWLIST_REASONS.has(reason)
 }
 
+export function personalTrigger(
+  message: IncomingMessage, config: BridgeConfig, rule: PersonalChatRule, bound: boolean
+): { content: string; automatic: boolean } | null {
+  const owner = config.ownerOpenId
+  if (!config.personalSelfAtEnabled || !owner.startsWith('ou_') || message.senderType !== 'user' ||
+      message.senderIsBot || message.senderId !== owner || message.chatId !== rule.chatId ||
+      message.chatType !== rule.chatType) return null
+  const text = message.content ?? ''
+  if (text.trimStart().startsWith('[Orca · ')) return null
+  const mention = message.mentions?.find(m => m.openId === owner) ??
+    (bound && message.mentionedBot ? message.mentions?.find(m => m.isBot) : undefined)
+  if (mention) {
+    let content = text
+    const index = mention.key ? text.indexOf(mention.key) : -1
+    if (index !== -1 && !/\d/.test(text[index + mention.key.length] ?? '')) {
+      content = text.replace(mention.key, '')
+    } else {
+      // CLI 可能已将占位符渲染成带 ID 的标签或显示名。
+      content = text.replace(/<at\s+(?:user_id|id|open_id)=["']?([^"'\s>]+)["']?[^>]*>(?:[^<]*<\/at>)?/gi,
+        (tag, id) => id === mention.openId ? '' : tag)
+      if (content === text && mention.name) {
+        const prefix = '@' + mention.name
+        if (text === prefix) content = ''
+        else if (text.startsWith(prefix) && /^\s/.test(text.slice(prefix.length))) {
+          content = text.slice(prefix.length)
+        }
+      }
+    }
+    return { content: content.trimStart(), automatic: false }
+  }
+  if (rule.chatType === 'p2p' && rule.p2pPrefix && text.startsWith(rule.p2pPrefix)) {
+    return { content: text.slice(rule.p2pPrefix.length), automatic: false }
+  }
+  if (bound && (rule.followUp === 'owner' || message.mentionedBot)) {
+    return { content: text, automatic: !message.mentionedBot }
+  }
+  return null
+}
+
 export function evaluatePolicy(
   message: PolicyMessage,
   config: BridgeConfig,
-  options: PolicyOptions
+  options: PolicyOptions,
+  personal = false
 ): Decision {
   if (message.senderIsBot === true || message.senderType === 'bot') {
     return { allowed: false, reason: 'bot_sender' }
@@ -106,6 +150,7 @@ export function evaluatePolicy(
     return { allowed: false, reason: 'stale' }
   }
 
+  if (personal) return { allowed: true }
   if (message.chatType === 'p2p') {
     if (!config.dmAllowlist.includes(message.senderId)) {
       return { allowed: false, reason: 'dm_not_allowed' }

@@ -87,8 +87,8 @@ test('a successful scan hands the secret to the caller but never to a panel even
   // The options match what the SDK expects (domain is a host string here).
   assert.equal(options?.domain, 'accounts.feishu.cn')
   assert.equal(options?.larkDomain, 'accounts.larksuite.com')
-  assert.equal(options?.source, 'feishu-bridge')
-  assert.equal(options?.appPreset?.name, 'Feishu Bridge')
+  assert.equal(options?.source, 'feishu-bridge-personal')
+  assert.equal(options?.appPreset?.name, 'Feishu Bridge Personal')
   // `preset: false` drops the platform's default scopes; only this minimal,
   // explicit list is requested.
   assert.equal(options?.addons?.preset, false)

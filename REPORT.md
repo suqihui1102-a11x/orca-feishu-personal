@@ -1,3 +1,5 @@
+> 本文存档上游早期 MVP 的历史验证记录。个人版配置、话题行为和验收命令见 [README](README.md)。
+
 # Feishu ↔ Orca Bots MVP — 工作报告
 
 日期：2026-12-04  

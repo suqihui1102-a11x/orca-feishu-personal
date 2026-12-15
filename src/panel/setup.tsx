@@ -226,12 +226,12 @@ function ManualForm({
         App Secret 只写入系统密钥库，面板不会读回它。
       </p>
 
-      <Field label="App ID" htmlFor="setup-app-id" hint="形如 cli_xxxxxxxxxxxxxxxx。">
+      <Field label="App ID" htmlFor="setup-app-id" hint="形如 cli_app_example。">
         <input
           id="setup-app-id"
           class="input"
           value={draft.appId}
-          placeholder="cli_xxxxxxxxxxxxxxxx"
+          placeholder="cli_app_example"
           autocomplete="off"
           spellcheck={false}
           onInput={(event) => onDraftChange({ appId: event.currentTarget.value })}

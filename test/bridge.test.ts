@@ -242,15 +242,15 @@ function dm(messageId: string, content = 'hello'): IncomingMessage {
  * must carry the same id as the Feishu message it answers.
  */
 function handoffEntry(body: string, sender = 'user-1', ref?: string): Record<string, string> {
-  const payload = ref ? `${body}\n[ref: ${ref}]` : body
+  const payload = ref ? `${body}\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: ${ref}]` : body
   return {
     kind: 'message',
     role: 'user',
     text: [
-      '──── From: PLUGIN:FEISHU-BRIDGE (plugin:feishu-bridge) (handoff) ────',
+      '──── From: PLUGIN:FEISHU-BRIDGE-PERSONAL (plugin:feishu-bridge-personal) (handoff) ────',
       `Subject: Feishu: ${sender}`,
       payload,
-      '[Payload: {"botRequest":{"from":"plugin:feishu-bridge","kind":"handoff"}}]',
+      '[Payload: {"botRequest":{"from":"plugin:feishu-bridge-personal","kind":"handoff"}}]',
       '[Reply: orca orchestration reply --id msg_1 --from orca_session_id:x --body "..."]',
       '────────────────────────────────────────────────────────────'
     ].join('\n')
@@ -258,9 +258,9 @@ function handoffEntry(body: string, sender = 'user-1', ref?: string): Record<str
 }
 
 // The title Orca actually writes for a plugin handoff: its address prefix plus
-// the subject clipped at a word boundary to the remaining 58 units.
-const TITLE_PREFIX = "plugin:feishu-bridge: "
-const TITLE_SUBJECT_MAX = 58
+// the subject clipped at a word boundary to the remaining 49 units.
+const TITLE_PREFIX = "plugin:feishu-bridge-personal: "
+const TITLE_SUBJECT_MAX = 49
 
 function clipAtWord(value: string, max: number): string {
   if (value.length <= max) return value
@@ -433,8 +433,8 @@ test('a DM creates a Bot chat, sends a handoff, and forwards the full reply', as
     const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
     assert.equal(after.sent.length, 1)
     assert.equal(after.sent[0].chat, 'new')
-    assert.equal(after.sent[0].body, '[Feishu DM] user-1: hello\n[ref: m1]')
-    assert.equal(after.sent[0].subject, 'Feishu: user-1')
+    assert.equal(after.sent[0].body, '[Feishu DM] user-1: hello\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: m1]')
+    assert.match(after.sent[0].subject, /^[a-f0-9]{10} Feishu: user-1$/)
 
     assert.equal(ctx.sent.length, 1)
     assert.deepEqual(ctx.sent[0].input, { markdown: 'Reply **one**' })
@@ -447,7 +447,7 @@ test('a DM creates a Bot chat, sends a handoff, and forwards the full reply', as
   }
 })
 
-test('buildSubject stays inside the 56-unit budget without lone surrogates', () => {
+test('buildSubject stays inside the 49-unit budget without lone surrogates', () => {
   const names = [
     'a'.repeat(200),
     '汉'.repeat(200),
@@ -457,7 +457,7 @@ test('buildSubject stays inside the 56-unit budget without lone surrogates', () 
   ]
   for (const senderName of names) {
     const subject = buildSubject({ ...dm('m1'), senderName })
-    assert.ok(subject.length <= 56, `${subject.length} <= 56`)
+    assert.ok(subject.length <= 49, `${subject.length} <= 49`)
     assert.ok(subject.startsWith('Feishu: '))
     assert.equal(hasLoneSurrogate(subject), false)
   }
@@ -469,11 +469,11 @@ test('buildSubject stays inside the 56-unit budget without lone surrogates', () 
 })
 
 test('a surrogate pair on the truncation boundary is dropped whole', () => {
-  // The label budget is 48 UTF-16 units; 46 letters + one emoji (2 units) fits.
-  const fits = `${'a'.repeat(46)}😀`
+  // The label budget is 30 UTF-16 units; 28 letters + one emoji (2 units) fits.
+  const fits = `${'a'.repeat(28)}😀`
   assert.equal(sanitizeLabel(fits, 'x', SUBJECT_LABEL_MAX), fits)
-  // 47 letters + one emoji is 49 units; the cut must not split the pair.
-  assert.equal(sanitizeLabel(`${'a'.repeat(47)}😀`, 'x', SUBJECT_LABEL_MAX), 'a'.repeat(47))
+  // 29 letters + one emoji is 31 units; the cut must not split the pair.
+  assert.equal(sanitizeLabel(`${'a'.repeat(29)}😀`, 'x', SUBJECT_LABEL_MAX), 'a'.repeat(29))
 })
 
 test('sanitizeLabel drops lone surrogates and folds non-joiner format characters', () => {
@@ -502,11 +502,11 @@ test('sanitizeLabel folds all Cc controls and non-joiner format characters', () 
   // that normalization, or discovery's includes(subject) can never match.
   const orcaName = (raw: string): string =>
     raw.replace(/(?:[\s\p{Cc}\p{Zl}\p{Zp}]|(?![‌‍])\p{Cf})+/gu, ' ').trim()
-  for (const rawSender of ['张\u0085三', '张\u0001三', '张\u007F三', '张\u2028三', '张\u200B三']) {
+  for (const rawSender of ['用\u0085户', '用\u0001户', '用\u007F户', '用\u2028户', '用\u200B户']) {
     const subject = buildSubject({ ...dm('m1'), senderName: rawSender })
-    assert.equal(subject, 'Feishu: 张 三')
+    assert.equal(subject, 'Feishu: 用 户')
     assert.equal(orcaName(subject), subject)
-    const title = `plugin:feishu-bridge: ${orcaName(`Feishu: ${rawSender}`)}`
+    const title = `plugin:feishu-bridge-personal: ${orcaName(`Feishu: ${rawSender}`)}`
     assert.ok(title.includes(subject), `${JSON.stringify(title)} includes ${JSON.stringify(subject)}`)
   }
 })
@@ -526,7 +526,7 @@ test('a very long DM sender name still creates, discovers and binds a new chat',
     }>()
     assert.equal(after.sent.length, 1)
     const subject = after.sent[0].subject
-    assert.ok(subject.length <= 56)
+    assert.ok(subject.length <= 49)
     assert.equal(hasLoneSurrogate(subject), false)
     const title = after.chats[0].title
     assert.ok(title.length <= 80, `${title.length} <= 80 UTF-16 units`)
@@ -556,7 +556,7 @@ test('a long group name with no sender name still creates, discovers and binds a
     }>()
     assert.equal(after.sent.length, 1)
     const subject = after.sent[0].subject
-    assert.ok(subject.length <= 56)
+    assert.ok(subject.length <= 49)
     assert.equal(hasLoneSurrogate(subject), false)
     const title = after.chats[0].title
     assert.ok(title.length <= 80)
@@ -936,7 +936,7 @@ test('group messages need a direct @-mention and are not recorded when they lack
     const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
     assert.equal(
       after.sent[0].body,
-      '[Feishu group] group-1 / user-1: hi group\n[ref: g2]'
+      '[Feishu group] group-1 / user-1: hi group\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: g2]'
     )
   } finally {
     ctx.stateFile.cleanup()
@@ -1044,7 +1044,7 @@ const GROUP_TRANSCRIPT = {
   entries: [
     { kind: 'message', role: 'user', text: 'earlier' },
     { kind: 'message', role: 'assistant', text: 'old reply' },
-    { kind: 'message', role: 'user', text: '[Feishu group] security-group / group-user: hello group\n[ref: g1]' },
+    { kind: 'message', role: 'user', text: '[Feishu group] security-group / group-user: hello group\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: g1]' },
     { kind: 'tool', name: 'Bash', state: 'completed' },
     { kind: 'approval', text: 'Allow Edit /etc/passwd?', pending: true },
     { kind: 'error', text: 'ENOENT /home/user/secret' }
@@ -1083,7 +1083,7 @@ function groupReadingState(finalReply: string) {
             {
               kind: 'message',
               role: 'user',
-              text: '[Feishu group] security-group / group-user: hello group\n[ref: g1]'
+              text: '[Feishu group] security-group / group-user: hello group\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: g1]'
             },
             { kind: 'tool', name: 'Bash', state: 'completed' },
             { kind: 'message', role: 'assistant', text: finalReply }
@@ -2230,7 +2230,7 @@ test('a lone surrogate is removed so the written body matches the matched body',
     assert.equal(after.sent.length, 1)
     // The same string the bridge wrote is the one the transcript carries, so
     // the reply was matched and forwarded instead of timing out.
-    assert.equal(after.sent[0].body, '[Feishu DM] user-1: abc\n[ref: m1]')
+    assert.equal(after.sent[0].body, '[Feishu DM] user-1: abc\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: m1]')
     assert.deepEqual(ctx.sent.map((record) => ('markdown' in record.input ? record.input.markdown : null)).filter(Boolean), [
       'ok'
     ])
@@ -2397,7 +2397,7 @@ test('/BotName routes to that bot with its own mapping', async () => {
     // The slash prefix is removed from the request the bot sees.
     const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
     assert.equal(after.sent[0].bot, 'OtherBot')
-    assert.equal(after.sent[0].body, '[Feishu DM] user-1: summarize\n[ref: m1]')
+    assert.equal(after.sent[0].body, '[Feishu DM] user-1: summarize\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: m1]')
     // The routed bot's mapping lives in its own namespace.
     assert.ok(await ctx.mappings.get('oc_dm_1\u0000OtherBot'))
     assert.equal(await ctx.mappings.get('oc_dm_1'), null)
@@ -2434,7 +2434,7 @@ test('a non-routable /Name is ordinary text for the primary bot', async () => {
     await settle(ctx.bridge)
     const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
     assert.equal(after.sent[0].bot, 'TestBot')
-    assert.equal(after.sent[0].body, '[Feishu DM] user-1: /OtherBot summarize\n[ref: m1]')
+    assert.equal(after.sent[0].body, '[Feishu DM] user-1: /OtherBot summarize\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: m1]')
   } finally {
     ctx.stateFile.cleanup()
   }
@@ -2456,7 +2456,7 @@ test('quoted and forwarded references are appended inside the untrusted boundary
     const after = ctx.stateFile.read<{ sent: Array<Record<string, string>> }>()
     assert.equal(
       after.sent[0].body,
-      '[Feishu DM] user-1: hello\n\n<<<REFERENCE_CONTEXT\n- User 1: quoted\nREFERENCE_CONTEXT>>>\n[ref: m1]'
+      '[Feishu DM] user-1: hello\n\n<<<REFERENCE_CONTEXT\n- User 1: quoted\nREFERENCE_CONTEXT>>>\n\n桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。\n[ref: m1]'
     )
   } finally {
     ctx.stateFile.cleanup()

@@ -18,7 +18,7 @@ function normalizeTitle(value: string | null | undefined): string {
 
 /**
  * Returns the single new, open chat created by the handoff. Orca prefixes a
- * plugin sender's title with "plugin:feishu-bridge: ", so matching order is:
+ * plugin sender's title with "plugin:feishu-bridge-personal: ", so matching order is:
  * exact title, then exactly one title containing the subject. Never returns a
  * closed chat, never resorts to "the only fresh chat", and never guesses between
  * multiple fresh chats: binding an unrelated session would leak its replies into
@@ -42,7 +42,7 @@ export async function discoverNewChat(options: DiscoverOptions): Promise<BotChat
     const exact = wanted ? fresh.filter((chat) => normalizeTitle(chat.title) === wanted) : []
     if (exact.length === 1) return exact[0]
     if (exact.length === 0) {
-      // Orca may decorate the title, e.g. "plugin:feishu-bridge: Feishu: user-1".
+      // Orca may decorate the title, e.g. "plugin:feishu-bridge-personal: Feishu: user-1".
       const containing = wanted
         ? fresh.filter((chat) => normalizeTitle(chat.title).includes(wanted))
         : []

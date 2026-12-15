@@ -4,6 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fromChannel } from '../src/incoming'
 import type { RawMessageEvent } from '@larksuite/channel'
 
 let sdk: typeof import('@larksuite/channel') | null = null
@@ -82,4 +83,15 @@ test('SDK: @all plus a direct @bot sets both flags', { skip }, async () => {
   ])
   assert.equal(message.mentionAll, true)
   assert.equal(message.mentionedBot, true)
+})
+
+test('SDK 标准化后保留根消息、话题和结构化提及', { skip }, async () => {
+  assert.ok(sdk)
+  const raw = rawEvent([{ key: '@_user_1', id: { open_id: BOT_OPEN_ID }, name: 'Bot' }])
+  raw.message.root_id = 'om_root'
+  raw.message.thread_id = 'omt_example'
+  const item = fromChannel(await sdk.normalize(raw, { botIdentity: { openId: BOT_OPEN_ID, name: 'Bot' } }))
+  assert.equal(item.rootId, 'om_root')
+  assert.equal(item.threadId, 'omt_example')
+  assert.equal(item.mentions?.[0].openId, BOT_OPEN_ID)
 })

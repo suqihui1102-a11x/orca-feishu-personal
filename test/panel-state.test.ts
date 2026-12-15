@@ -34,6 +34,10 @@ const CONFIG: ConfigView = {
   groupAllowlist: ['oc_a'],
   groupSenderAllowlist: ['ou_group'],
   groupReplyMode: 'in-place',
+  ownerOpenId: '',
+  personalSelfAtEnabled: false,
+  personalPollIntervalSec: 8,
+  personalChats: [],
   routableBots: [],
   onItReaction: true,
   showProgress: false,
@@ -77,6 +81,10 @@ test('draftFromConfig and draftToInput round-trip normalized values', () => {
     groupAllowlist: ['oc_a'],
     groupSenderAllowlist: ['ou_group'],
     groupReplyMode: 'in-place',
+    ownerOpenId: '',
+    personalSelfAtEnabled: false,
+    personalPollIntervalSec: 8,
+    personalChats: [],
     routableBots: [],
     onItReaction: true,
     showProgress: false,
@@ -360,4 +368,17 @@ test('the QR reducer reports start and cancel failures and defaults error text',
 
   const missingText = qrReducer(ready, { type: 'update', event: update('error') })
   assert.equal(missingText.error, '授权失败，请重试。')
+})
+
+test('个人规则随显式保存提交，其他控件自动保存时不带入半成品', () => {
+  const draft = draftFromConfig(CONFIG)
+  draft.personalSelfAtEnabled = true
+  draft.ownerOpenId = 'ou_owner_example'
+  draft.personalPollIntervalSec = 14
+  draft.personalChats = [{ chatId: 'oc_group_example', chatType: 'group', replyAs: 'user', followUp: 'owner' }]
+  assert.equal(countDirtyTextKeys(draft, CONFIG), 1)
+  assert.deepEqual(buildDiscreteSaveInput(CONFIG, { groupReplyMode: 'thread' }).personalChats, [])
+  assert.deepEqual(mergeConfigIntoDraft(CONFIG, draft, CONFIG), draft)
+  assert.deepEqual(buildTextSaveInput(CONFIG, draft).personalChats, draft.personalChats)
+  assert.deepEqual(revertTextDraft(draft, CONFIG), draftFromConfig(CONFIG))
 })

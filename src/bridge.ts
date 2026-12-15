@@ -1,9 +1,8 @@
-// The per-Feishu-chat bridge loop:
-//   policy + dedup -> one in-flight handoff per Feishu chat -> discover the new
-//   Orca chat when needed -> snapshot the transcript -> send the handoff ->
-//   poll `bot chats` + `agent read` -> forward the new assistant reply back.
-// At most one handoff per Feishu chat is in flight; replies time out after the
-// configured wait (2 minutes by default).
+// 按话题或聊天排队，同一 Bot 只串行创建与发现。
+import { Delivery, neutralizeMentions, type DeliveryPorts } from './delivery'
+import { threadKey } from './thread-session'
+import type { IncomingMessage } from './incoming'
+export type { IncomingMessage } from './incoming'
 import { randomUUID } from 'node:crypto'
 import { chunkText, stripAnsi, stripAnsiSequences, truncateUtf16 } from './chunk'
 import { collapseInlineUnrenderable, sanitizeHandoffText } from './text'
@@ -14,7 +13,7 @@ import {
   evaluatePolicy,
   isAllowlistRefusal,
   type Decision,
-  type PolicyMessage
+  personalTrigger
 } from './policy'
 import {
   appendHandoffRef,
@@ -66,12 +65,6 @@ export interface ChannelPort {
   addReaction?(messageId: string, emojiType: string): Promise<string>
   /** Removes exactly the bot reaction we added, by its reaction id. */
   removeReaction?(messageId: string, reactionId: string): Promise<void>
-}
-
-export interface IncomingMessage extends PolicyMessage {
-  messageId: string
-  senderName?: string
-  chatName?: string
 }
 
 /** The reference expander seam; `ReferenceExpander` implements it. */
@@ -167,14 +160,8 @@ export function sanitizeLabel(
   return truncateUtf16(cleaned, maxLength).trimEnd() || fallback
 }
 
-/**
- * Orca caps a chat title at 80 UTF-16 units and prefixes a plugin sender's
- * title with its address: `plugin:feishu-bridge: ` is 22 units, leaving 58 for
- * the subject. `Feishu: ` is 8, so the label gets 48: subject ≤ 56, with two
- * units of margin. Going over means Orca clips the title and `discoverNewChat`
- * can no longer match the new chat.
- */
-export const SUBJECT_LABEL_MAX = 48
+// 80 - 31（插件地址）- 8（Feishu: ）- 11（空格和随机标记）。
+export const SUBJECT_LABEL_MAX = 30
 
 export function buildSubject(message: IncomingMessage): string {
   return `Feishu: ${sanitizeLabel(
@@ -215,7 +202,8 @@ export function buildBody(
   const readOnly =
     message.rawContentType === 'merge_forward' && text === '' ? `\n\n${NOTIFY.mergeForwardSummary}` : ''
   const references = reference && reference.text ? `\n\n${reference.text}` : ''
-  return `${headline}${readOnly}${references}`
+  return [headline + readOnly + references,
+    '桥接提示：请在聊天中直接输出最终回复，不要调用 orca orchestration reply。'].join('\n\n')
 }
 
 /**
@@ -244,11 +232,9 @@ interface QueueState {
   running: boolean
 }
 
-export interface BridgeDeps {
+export interface BridgeDeps extends DeliveryPorts {
+  userReferences?: ReferencePort
   gateway: BridgeGateway
-  channel: ChannelPort
-  mappings: MappingStore
-  getConfig: () => BridgeConfig
   log: (message: string) => void
   onRefused?: (refused: LastRefused) => void | Promise<void>
   dedup?: Deduper
@@ -265,6 +251,9 @@ const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
 
 export class Bridge {
+  private readonly delivery: Delivery
+  private readonly userReferences?: ReferencePort
+  private readonly creating = new Map<string, Promise<void>>()
   private readonly gateway: BridgeGateway
   private readonly channel: ChannelPort
   private readonly mappings: MappingStore
@@ -318,6 +307,8 @@ export class Bridge {
     this.senderRateWindowMs =
       deps.options?.senderRateWindowMs ?? DEFAULTS.senderRateWindowMs
     this.now = deps.now ?? Date.now
+    this.delivery = new Delivery(deps, this.now)
+    this.userReferences = deps.userReferences
     this.sleep = deps.sleep ?? defaultSleep
     this.references = deps.references ?? null
     this.journal = deps.journal ?? null
@@ -331,10 +322,25 @@ export class Bridge {
    */
   async handleMessage(message: IncomingMessage): Promise<Decision> {
     if (this.stopped) return { allowed: false, reason: 'stale' }
-    const decision = evaluatePolicy(message, this.getConfig(), {
-      now: this.now(),
-      staleMs: this.staleMs
-    })
+    const config = this.getConfig()
+    const now = this.now()
+    if (!message.messageId || message.content?.trimStart().startsWith('[Orca · ') ||
+        this.dedup.has(message.messageId, now)) return { allowed: false, reason: 'duplicate' }
+    const fromPoller = message.source === 'user'
+    const rule = config.personalChats.find(r => r.chatId === message.chatId && r.chatType === message.chatType)
+    const root = message.rootId || message.messageId
+    const bound = message.rootId || message.threadId
+      ? await this.mappings.threads.find(config.appId, message.chatId, root, message.threadId)
+      : undefined
+    if (bound && (bound.ownerId !== message.senderId || (bound.personal &&
+        (!rule || !config.personalSelfAtEnabled || config.ownerOpenId !== bound.ownerId)))) {
+      return { allowed: false, reason: 'not_owner' }
+    }
+    const trigger = rule && personalTrigger(message, config, rule, !!bound && fromPoller)
+    const personal = !!trigger
+    if (!trigger && (fromPoller || (bound?.personal && !message.mentionedBot))) return { allowed: false, reason: 'no_mention' }
+    if (trigger) message = { ...message, content: trigger.content }
+    const decision = evaluatePolicy(message, config, { now, staleMs: this.staleMs }, !!trigger)
     if (!decision.allowed) {
       if (isAllowlistRefusal(decision.reason)) {
         // A sender blocked by the strict group sender list is the one worth
@@ -361,9 +367,40 @@ export class Bridge {
       }
       return decision
     }
-    if (!this.dedup.first(message.messageId, this.now())) {
-      return { allowed: false, reason: 'duplicate' }
+    let paused = false
+    const threaded = bound || personal || (message.chatType === 'group' && config.groupReplyMode === 'thread')
+    if (threaded) {
+      const route = resolveRoute(message.content ?? '', config.botName, config.routableBots)
+      const botName = (route.kind !== 'message' && route.bot) || config.botName
+      message = { ...message, session: bound ?? {
+        appId: config.appId, chatId: message.chatId, rootMessageId: root,
+        ...(message.threadId ? { threadId: message.threadId } : {}),
+        botName, orcaChatId: null, replyAs: personal && rule ? rule.replyAs : 'bot',
+        personal, ownerId: message.senderId, createdAt: message.createTime || now,
+        lastActiveAt: now, status: 'active'
+      } }
+      paused = bound?.status === 'paused' && (!!trigger && trigger.automatic ||
+        (route.kind !== 'new' && route.kind !== 'status'))
     }
+    const session = message.session
+    const state = await this.mappings.messages.admit(message.messageId,
+      session ? threadKey(session) : '', now, !paused && !!trigger && trigger.automatic)
+    if (state === 'duplicate' || state === 'pending') return { allowed: false, reason: state }
+    // 暂停期间也记入 inbox，解锁时不能回放这些请求。
+    if (paused) return { allowed: false, reason: 'paused' }
+    if (session) {
+      if (state === 'paused') {
+        await this.mappings.threads.save(session, { status: 'paused' })
+        this.log('自动续聊触发过快，已暂停该话题，请显式发送 /new 重置。')
+        return { allowed: false, reason: 'paused' }
+      }
+      message.session = await this.mappings.threads.save(session, {
+        lastActiveAt: now, ...(message.threadId ? { threadId: message.threadId } : {})
+      })
+      if (message.session.ownerId !== message.senderId) return { allowed: false, reason: 'not_owner' }
+    }
+    if (this.stopped) return { allowed: false, reason: 'stale' }
+    this.dedup.add(message.messageId, now)
     const admission = this.enqueue(message)
     if (admission === 'queued') return decision
     if (admission === 'queue_full') {
@@ -404,7 +441,8 @@ export class Bridge {
    * filling the queue instantly. A rejected message never reaches the queue.
    */
   private enqueue(message: IncomingMessage): 'queued' | 'queue_full' | 'rate_limited' {
-    const queue = this.queues.get(message.chatId)
+    const key = message.session ? threadKey(message.session) : message.chatId
+    const queue = this.queues.get(key)
     if (queue && this.queueLimit > 0 && queue.items.length >= this.queueLimit) {
       return 'queue_full'
     }
@@ -415,10 +453,10 @@ export class Bridge {
     let target = queue
     if (!target) {
       target = { items: [], running: false }
-      this.queues.set(message.chatId, target)
+      this.queues.set(key, target)
     }
     target.items.push(message)
-    if (!target.running) void this.drain(message.chatId)
+    if (!target.running) void this.drain(key)
     return 'queued'
   }
 
@@ -466,7 +504,8 @@ export class Bridge {
   /** At most one drop notice per chat every `queueNoticeIntervalMs`. */
   private async noticeDrop(message: IncomingMessage, text: string): Promise<void> {
     const now = this.now()
-    const last = this.lastDropNoticeAt.get(message.chatId)
+    const key = message.session ? threadKey(message.session) : message.chatId
+    const last = this.lastDropNoticeAt.get(key)
     if (
       this.queueNoticeIntervalMs > 0 &&
       last !== undefined &&
@@ -474,7 +513,7 @@ export class Bridge {
     ) {
       return
     }
-    this.lastDropNoticeAt.set(message.chatId, now)
+    this.lastDropNoticeAt.set(key, now)
     await this.notify(message, text, true)
   }
 
@@ -489,7 +528,8 @@ export class Bridge {
         try {
           await this.process(item)
         } catch (error) {
-          this.log(`处理消息失败：${describeError(error)}`)
+          this.log('处理消息失败：' + describeError(error))
+          if (item.session && !this.stopped) await this.notify(item, NOTIFY.createFailed, true)
         }
       }
     } finally {
@@ -501,26 +541,45 @@ export class Bridge {
 
   private async process(item: IncomingMessage): Promise<void> {
     const config = this.getConfig()
+    if (item.session) {
+      const s = item.session
+      if (s.appId !== config.appId || (s.personal && (!config.personalSelfAtEnabled ||
+          config.ownerOpenId !== s.ownerId || !config.personalChats.some(r => r.chatId === s.chatId)))) return
+      item.session = await this.mappings.threads.find(s.appId, s.chatId, s.rootMessageId) ?? s
+    }
     const primaryBot = config.botName.trim()
     const route = resolveRoute(item.content ?? '', primaryBot, config.routableBots)
 
+    const session = item.session
+    const defaultBot = session?.botName || primaryBot
+    if (session && route.kind !== 'message' && route.bot && route.bot !== defaultBot) {
+      await this.notify(item, '这个话题已绑定 ' + defaultBot + '，请新开话题使用其他 Bot。', true)
+      return
+    }
+    if (session && defaultBot !== primaryBot && !config.routableBots.includes(defaultBot)) {
+      await this.notify(item, '此话题的 Bot 已不在允许列表中，请新开话题。', true)
+      return
+    }
     // Commands are answered directly and never reach a bot turn.
     if (route.kind === 'status') {
-      await this.reportStatus(item, route.bot ?? primaryBot, config)
+      await this.reportStatus(item, route.bot ?? defaultBot, config)
       return
     }
 
-    let bot = primaryBot
+    let bot = defaultBot
     let requestText = route.kind === 'message' ? route.text : ''
     if (route.kind === 'new') {
       // `/new` targets the primary by default, or the routable bot it names.
       // The reset is scoped to that bot's own mapping key.
-      bot = route.bot ?? primaryBot
+      bot = route.bot ?? defaultBot
       if (!bot) {
         await this.notify(item, NOTIFY.noBot, false)
         return
       }
-      await this.resetMapping(item.chatId, bot, primaryBot)
+      if (session) {
+        item.session = await this.mappings.threads.save(session, { orcaChatId: null, status: 'active' })
+        this.mappings.messages.resume(threadKey(session))
+      } else await this.resetMapping(item.chatId, bot, primaryBot)
       if (!route.text) {
         await this.notify(item, NOTIFY.newChatStarted, false)
         return
@@ -567,7 +626,7 @@ export class Bridge {
     config: BridgeConfig
   ): Promise<void> {
     const key = mappingKey(item.chatId, bot, primaryBot)
-    const mapping = await this.mappings.get(key)
+    const mapping = item.session ?? await this.mappings.get(key)
     // A handoff may only proceed after a successful read of the pre-send chat
     // list. Without it there is no trustworthy `beforeIds` baseline, so a
     // later title match could bind an older same-title chat. A read failure
@@ -588,7 +647,8 @@ export class Bridge {
       // Only a successful list that omits the mapped chat confirms it is gone
       // or closed; read that as a dead end and start over.
       try {
-        await this.mappings.remove(key)
+        if (item.session) await this.mappings.threads.save(item.session, { orcaChatId: null })
+        else await this.mappings.remove(key)
       } catch (error) {
         this.log(`删除失效会话映射失败：${describeError(error)}`)
       }
@@ -598,15 +658,16 @@ export class Bridge {
     // The `.cmd` path sanitizes the subject before it becomes the chat title.
     // sendHandoff sanitizes it again, which is safe because sanitizeCmdSubject
     // is idempotent; discovery must search for this same value.
-    const rawSubject = buildSubject(item)
+    const rawSubject = randomUUID().replaceAll('-', '').slice(0, 10) + ' ' + buildSubject(item)
     const subject = this.gateway.chatSubject ? this.gateway.chatSubject(rawSubject) : rawSubject
 
     // Quoted replies and forwarded records are expanded only as untrusted
     // reference data, with anonymized senders and hard budgets.
     let reference: ReferenceContext | null = null
-    if (this.references) {
+    const references = item.source === 'user' ? this.userReferences : this.references
+    if (references) {
       try {
-        reference = await this.references.expand({
+        reference = await references.expand({
           messageId: item.messageId,
           parentId: item.parentId,
           mergeForward: item.rawContentType === 'merge_forward',
@@ -630,31 +691,47 @@ export class Bridge {
     if (!orcaChatId) {
       // The successful read above is the pre-send baseline; never guess one.
       const beforeIds = new Set(chats.map((chat) => chat.id))
-      sentAt = this.now()
-      await this.gateway.sendHandoff({ bot, chat: 'new', subject, body })
-      const discovered = await discoverNewChat({
-        listChats: () => this.listChats(bot),
-        beforeIds,
-        subject,
-        timeoutMs: this.newChatTimeoutMs,
-        intervalMs: this.newChatPollMs,
-        now: this.now,
-        sleep: this.sleep
-      })
+      const name = bot.toLowerCase()
+      const previous = this.creating.get(name)
+      let release!: () => void
+      const lock = new Promise<void>(resolve => { release = resolve })
+      this.creating.set(name, lock)
+      let discovered: BotChatView | null
+      try {
+        await previous
+        if (this.stopped) return
+        sentAt = this.now()
+        await this.gateway.sendHandoff({ bot, chat: 'new', subject, body })
+        discovered = await discoverNewChat({
+          listChats: () => this.listChats(bot), beforeIds, subject,
+          timeoutMs: this.newChatTimeoutMs, intervalMs: this.newChatPollMs,
+          now: this.now, sleep: this.sleep
+        })
+      } finally {
+        release()
+        if (this.creating.get(name) === lock) this.creating.delete(name)
+      }
       if (!discovered) {
         this.log('新建 Bot 会话后没有找到新的会话 id')
         await this.notify(item, NOTIFY.createFailed, false)
         return
       }
       orcaChatId = discovered.id
-      await this.mappings.set(key, orcaChatId, this.now())
+      if (item.session) {
+        item.session = await this.mappings.threads.save(item.session, { orcaChatId, lastActiveAt: this.now() })
+      } else await this.mappings.set(key, orcaChatId, this.now())
     } else {
       baseline = await this.readSnapshot(orcaChatId)
       sentAt = this.now()
       await this.gateway.sendHandoff({ bot, chat: orcaChatId, subject, body })
     }
 
+    if (this.stopped) return
     const progress = await this.startProgressCard(item, bot, sentAt, config)
+    if (item.session?.replyAs === 'bot' && config.showProgress && this.channel.updateCard && !progress) {
+      // 严格话题首条投递失败，根消息可能已失效，禁止再尝试其他消息。
+      return
+    }
     let lastBasic: ProgressView = { steps: [] }
     let lastDetail: ProgressView | null = null
     const reply = await this.waitForReply(
@@ -673,6 +750,7 @@ export class Bridge {
       progress ? progress.needsDetail : false
     )
 
+    if (this.stopped) return
     if (reply) {
       const forwarded = await this.forward(item, reply.text, config)
       if (progress) {
@@ -682,8 +760,8 @@ export class Bridge {
           reply.detail
         )
         // The card already says it failed; a second Feishu message would be noise.
-        if (!forwarded && !finished) await this.notify(item, NOTIFY.forwardFailed, false)
-      } else if (!forwarded) {
+        if (!forwarded && !finished && !item.session) await this.notify(item, NOTIFY.forwardFailed, false)
+      } else if (!forwarded && !item.session) {
         await this.notify(item, NOTIFY.forwardFailed, false)
       }
       return
@@ -721,7 +799,7 @@ export class Bridge {
     }
     let mapped = false
     try {
-      mapped = (await this.mappings.get(mappingKey(item.chatId, bot, config.botName))) !== null
+      mapped = item.session ? !!item.session.orcaChatId : (await this.mappings.get(mappingKey(item.chatId, bot, config.botName))) !== null
     } catch {
       mapped = false
     }
@@ -734,14 +812,15 @@ export class Bridge {
       ? config.routableBots.map((name) => `/${name}`).join('、')
       : '未启用'
     const text = [
-      'Feishu Bridge 状态',
+      'Feishu Bridge 状态 · Personal',
       `Bot：${bot}`,
-      '连接：已连接',
+      item.session ? '话题身份：' + item.session.replyAs + ' · ' + item.session.status : '连接：已连接',
       `会话：${mapped ? '已绑定，继续现有 Orca 聊天' : '未绑定，下一条消息会新建聊天'}`,
-      `群聊回复：${config.groupReplyMode === 'owner-dm' ? '私聊发送者' : '群内回复'}`,
+      ...(item.session?.orcaChatId ? ['Orca 会话：' + item.session.orcaChatId.slice(0, 12)] : []),
+      `群聊回复：${target.privateMode ? '私聊发送者' : item.session ? '话题回复' : '群内回复'}`,
       `可路由 Bot：${routable}`
     ].join('\n')
-    await this.sendToTarget(target, { text })
+    await this.notify(item, text, true)
   }
 
   /**
@@ -757,9 +836,9 @@ export class Bridge {
     item: IncomingMessage,
     config: BridgeConfig
   ): Promise<ReactionHandle | null> {
-    if (!config.onItReaction) return null
+    if (!config.onItReaction || item.session?.replyAs === 'user') return null
     // `owner-dm` promises the group sees no reaction; respect it.
-    if (item.chatType === 'group' && config.groupReplyMode === 'owner-dm') return null
+    if (this.replyTarget(item, config).privateMode) return null
     const add = this.channel.addReaction
     if (typeof add !== 'function') return null
     for (const emoji of REACTION_FALLBACKS) {
@@ -808,7 +887,7 @@ export class Bridge {
     startedAt: number,
     config: BridgeConfig
   ): Promise<ProgressCards | null> {
-    if (!config.showProgress) return null
+    if (!config.showProgress || item.session?.replyAs === 'user') return null
     // Without updateCard the card could never leave "processing"; don't post it.
     if (typeof this.channel.updateCard !== 'function') return null
 
@@ -821,7 +900,7 @@ export class Bridge {
         this.log(NOTIFY.privateUnavailable)
         return null
       }
-      const detail = await this.sendProgressCard(target.chatId, bot, startedAt, {
+      const detail = await this.sendProgressCard(item, target.chatId, bot, startedAt, {
         detail: true,
         context: detailContext(item),
         label: '私聊细节卡'
@@ -830,8 +909,8 @@ export class Bridge {
       return bindings.length > 0 ? new ProgressCards(bindings) : null
     }
 
-    if (item.chatType === 'p2p') {
-      const card = await this.sendProgressCard(item.chatId, bot, startedAt, {
+    if (item.chatType === 'p2p' && !item.session) {
+      const card = await this.sendProgressCard(item, item.chatId, bot, startedAt, {
         detail: true,
         replyTo: item.messageId
       })
@@ -840,16 +919,17 @@ export class Bridge {
     }
 
     // Group chat: the whole chat sees this card, so it is basic only.
-    const base = await this.sendProgressCard(item.chatId, bot, startedAt, {
+    const base = await this.sendProgressCard(item, item.chatId, bot, startedAt, {
       detail: false,
       replyTo: item.messageId
     })
+    if (!base && item.session) return null
     if (base) bindings.push({ card: base, level: 'basic', primary: true })
 
     if (isTrustedDetailSender(item, config)) {
       // Private detail card addressed by open_id; `channel.send` maps `ou_…` to
       // Feishu's open_id receive type with the existing send scope.
-      const detail = await this.sendProgressCard(item.senderId, bot, startedAt, {
+      const detail = await this.sendProgressCard(item, item.senderId, bot, startedAt, {
         detail: true,
         context: detailContext(item),
         label: '私聊细节卡'
@@ -862,14 +942,15 @@ export class Bridge {
 
   /** Posts one card and returns its updater; logs and returns null on failure. */
   private async sendProgressCard(
+    item: IncomingMessage,
     chatId: string,
     bot: string,
     startedAt: number,
     options: { detail: boolean; context?: string; replyTo?: string; label?: string }
   ): Promise<ProgressCard | null> {
     try {
-      const result = await this.channel.send(
-        chatId,
+      const result = await this.delivery.send(item,
+        { chatId, replyTo: options.replyTo, privateMode: !options.replyTo, appendLink: '' },
         {
           card: buildProgressCard({
             status: 'working',
@@ -881,12 +962,9 @@ export class Bridge {
             context: options.context
           })
         },
-        options.replyTo ? { replyTo: options.replyTo } : undefined
+        options.replyTo ? 'progress' : 'detail'
       )
-      const messageId =
-        result && typeof result === 'object' && 'messageId' in result
-          ? (result as { messageId?: unknown }).messageId
-          : undefined
+      const { messageId } = result
       if (typeof messageId !== 'string' || !messageId) {
         this.log('进度卡片已发送但没有返回 messageId，跳过进度同步。')
         return null
@@ -1058,64 +1136,31 @@ export class Bridge {
       this.log(NOTIFY.privateUnavailable)
       return false
     }
-    const chunks = chunkText(stripAnsi(reply), this.chunkLimit)
+    const chunks = chunkText(neutralizeMentions(stripAnsi(reply)), this.chunkLimit)
     if (chunks.length === 0) return false
     for (let index = 0; index < chunks.length; index += 1) {
       const suffix =
         target.appendLink && index === chunks.length - 1
           ? `\n\n回到原群：${target.appendLink}`
           : ''
-      if (!(await this.sendWithFallback(target.chatId, chunks[index] + suffix, target.replyTo))) {
-        return false
+      const text = chunks[index] + suffix
+      try {
+        await this.delivery.send(item, target, { markdown: text }, 'reply-' + index)
+      } catch (error) {
+        if (item.session) {
+          this.log('话题投递失败，已停止发送：' + describeError(error))
+          return false
+        }
+        this.log('markdown 发送失败，改用纯文本：' + describeError(error))
+        try {
+          await this.delivery.send(item, target, { text }, 'plain-' + index)
+        } catch (err) {
+          this.log('纯文本发送失败：' + describeError(err))
+          return false
+        }
       }
     }
     return true
-  }
-
-  private async sendWithFallback(
-    chatId: string,
-    text: string,
-    replyTo?: string
-  ): Promise<boolean> {
-    try {
-      await this.channel.send(chatId, { markdown: text }, replyTo ? { replyTo } : undefined)
-      return true
-    } catch (error) {
-      this.log(`markdown 发送失败，改用纯文本：${describeError(error)}`)
-    }
-    try {
-      await this.channel.send(chatId, { text }, replyTo ? { replyTo } : undefined)
-      return true
-    } catch (error) {
-      this.log(`纯文本发送失败：${describeError(error)}`)
-      return false
-    }
-  }
-
-  /** Sends one already-built message to an explicit target (status replies). */
-  private async sendToTarget(
-    target: ReplyTarget,
-    input: { markdown: string } | { text: string }
-  ): Promise<boolean> {
-    if (!target.chatId) {
-      this.log(NOTIFY.privateUnavailable)
-      return false
-    }
-    const withLink =
-      target.appendLink && 'text' in input
-        ? { text: `${input.text}\n\n回到原群：${target.appendLink}` }
-        : input
-    try {
-      await this.channel.send(
-        target.chatId,
-        withLink,
-        target.replyTo ? { replyTo: target.replyTo } : undefined
-      )
-      return true
-    } catch (error) {
-      this.log(`提示发送失败：${describeError(error)}`)
-      return false
-    }
   }
 
   private async notify(item: IncomingMessage, text: string, replyTo: boolean): Promise<void> {
@@ -1124,15 +1169,12 @@ export class Bridge {
       this.log(NOTIFY.privateUnavailable)
       return
     }
-    const body = target.appendLink ? `${text}\n\n回到原群：${target.appendLink}` : text
+    if (target.appendLink) text += '\n\n回到原群：' + target.appendLink
+    if (!replyTo) delete target.replyTo
     try {
-      await this.channel.send(
-        target.chatId,
-        { text: body },
-        replyTo && target.replyTo ? { replyTo: target.replyTo } : undefined
-      )
+      await this.delivery.send(item, target, { text }, 'notice')
     } catch (error) {
-      this.log(`提示发送失败：${describeError(error)}`)
+      this.log('提示发送失败：' + describeError(error))
     }
   }
 
@@ -1143,7 +1185,8 @@ export class Bridge {
    * one, nothing is sent to the group (fail closed for privacy).
    */
   private replyTarget(item: IncomingMessage, config: BridgeConfig): ReplyTarget {
-    if (item.chatType === 'group' && config.groupReplyMode === 'owner-dm') {
+    if (item.session ? item.session.replyAs === 'owner-dm'
+      : item.chatType === 'group' && config.groupReplyMode === 'owner-dm') {
       const sender = typeof item.senderId === 'string' ? item.senderId.trim() : ''
       if (!sender.startsWith('ou_')) {
         return { chatId: '', appendLink: '', privateMode: true }

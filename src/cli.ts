@@ -174,11 +174,11 @@ export const CMD_SAFE_SUBJECT = 'Feishu: message'
 
 /**
  * Orca caps a title at 80 UTF-16 units and prefixes a plugin sender with
- * `plugin:feishu-bridge: ` (22 units), so `--subject` must stay within 58.
- * Then Orca's own `clipAtWord(subject, 58)` never truncates the title and
+ * `plugin:feishu-bridge-personal: ` (31 units), so `--subject` must stay within 49.
+ * Then Orca's own `clipAtWord(subject, 49)` never truncates the title and
  * `discoverNewChat` can still match the new chat.
  */
-const CMD_SUBJECT_MAX_LENGTH = 58
+const CMD_SUBJECT_MAX_LENGTH = 49
 
 /**
  * `cmd.exe /c` expands `%VAR%` even inside double quotes, so any text derived
@@ -198,7 +198,7 @@ export function sanitizeCmdSubject(value: string): string {
   for (let round = 0; round < 8; round += 1) {
     const next = cleaned
       .replace(/[\u0000-\u001F\u007F]/g, ' ')
-      .replace(/[^\p{L}\p{N}\p{M} _.,:;'+@#\/\[\]=~-]/gu, '')
+      .replace(/[^\p{L}\p{N}\p{M} _.,:;'+@#/[\]=~-]/gu, '')
       .replace(/\s+/g, ' ')
       .trim()
       .normalize('NFC')
@@ -390,7 +390,7 @@ export class OrcaCli {
     if (!options.bot.trim()) throw new OrcaCliError('invalid_bot', '未选择 Orca Bot。')
     const bodyFile = join(
       tmpdir(),
-      `orca-feishu-bridge-${process.pid}-${randomUUID()}.txt`
+      `orca-feishu-bridge-personal-${process.pid}-${randomUUID()}.txt`
     )
     await writeFile(bodyFile, options.body, { encoding: 'utf8', mode: 0o600 })
     try {
@@ -406,7 +406,7 @@ export class OrcaCli {
         '--subject',
         this.chatSubject(options.subject),
         '--from',
-        'plugin:feishu-bridge',
+        'plugin:feishu-bridge-personal',
         '--body-file',
         bodyFile,
         '--json'

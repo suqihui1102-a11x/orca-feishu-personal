@@ -99,10 +99,10 @@ test('an empty assistant after the last user message does not reuse an older rep
 /** The real `orca agent read` shape for a handoff: a mail envelope around the body. */
 function handoffEnvelope(body: string, sender = '用户'): string {
   return [
-    '──── From: PLUGIN:FEISHU-BRIDGE (plugin:feishu-bridge) (handoff) ────',
+    '──── From: PLUGIN:FEISHU-BRIDGE-PERSONAL (plugin:feishu-bridge-personal) (handoff) ────',
     `Subject: Feishu: ${sender}`,
     body,
-    '[Payload: {"botRequest":{"from":"plugin:feishu-bridge","kind":"handoff"}}]',
+    '[Payload: {"botRequest":{"from":"plugin:feishu-bridge-personal","kind":"handoff"}}]',
     '[Reply: orca orchestration reply --id msg_1 --from orca_session_id:x --body "..."]',
     '────────────────────────────────────────────────────────────',
     '',

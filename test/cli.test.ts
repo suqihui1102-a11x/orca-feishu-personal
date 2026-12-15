@@ -151,7 +151,7 @@ test('buildCmdCommandLine sanitizes every interpolated value', () => {
 })
 
 test('quoted cmd arguments keep their decoded value', () => {
-  for (const value of ['TestBot', 'oc_123', '产品-讨论 2', "O'Brien", 'a"b', 'a%PATH%b', 'bot:100%']) {
+  for (const value of ['TestBot', 'oc_123', '产品-讨论 2', "Bot'One", 'a"b', 'a%PATH%b', 'bot:100%']) {
     const token = quoteCmdArgument(value)
     assert.equal(decodeCmdToken(token), value, `${JSON.stringify(value)} round-trips`)
   }
@@ -182,20 +182,20 @@ test('sanitizeCmdSubject removes cmd metacharacters and newlines', () => {
 })
 
 test('sanitizeCmdSubject keeps ordinary Chinese and English names', () => {
-  assert.equal(sanitizeCmdSubject('Feishu: 张三'), 'Feishu: 张三')
+  assert.equal(sanitizeCmdSubject('Feishu: 用户'), 'Feishu: 用户')
   assert.equal(sanitizeCmdSubject('Feishu: 产品-讨论 2'), 'Feishu: 产品-讨论 2')
-  assert.equal(sanitizeCmdSubject('Feishu: 王小明'), 'Feishu: 王小明')
-  assert.equal(sanitizeCmdSubject("Feishu: O'Brien"), "Feishu: O'Brien")
+  assert.equal(sanitizeCmdSubject('Feishu: 示例群'), 'Feishu: 示例群')
+  assert.equal(sanitizeCmdSubject("Feishu: Bot'One"), "Feishu: Bot'One")
 })
 
 test('sanitizeCmdSubject falls back when nothing safe remains and caps length', () => {
   assert.equal(sanitizeCmdSubject('&&&'), CMD_SAFE_SUBJECT)
   assert.equal(sanitizeCmdSubject(''), CMD_SAFE_SUBJECT)
-  // Orca reserves 22 units for "plugin:feishu-bridge: " out of an 80-unit title.
-  assert.equal(sanitizeCmdSubject('a'.repeat(200)).length, 58)
+  // Orca reserves 31 units for "plugin:feishu-bridge-personal: " out of an 80-unit title.
+  assert.equal(sanitizeCmdSubject('a'.repeat(200)).length, 49)
   // A CJK Extension B letter is astral (two UTF-16 units) and is allowed.
-  const astralAtCut = sanitizeCmdSubject(`${'a'.repeat(57)}\u{20000}`)
-  assert.equal(astralAtCut.length, 57, 'never leaves a lone high surrogate')
+  const astralAtCut = sanitizeCmdSubject(`${'a'.repeat(48)}\u{20000}`)
+  assert.equal(astralAtCut.length, 48, 'never leaves a lone high surrogate')
 })
 
 test('sanitizeCmdSubject is idempotent after removing a separator before a combining mark', () => {
@@ -468,7 +468,7 @@ test('cmd.exe delivers literal percents and never expands a variable', winOnly, 
 })
 
 test('cmd.exe delivers spaces, Chinese, quotes and trailing backslashes intact', winOnly, () => {
-  const values = ['产品 讨论', "O'Brien", 'a"b', 'C:\\dir with space\\']
+  const values = ['产品 讨论', "Bot'One", 'a"b', 'C:\\dir with space\\']
   assert.deepEqual(runCmdLine(values), values)
   // The trailing backslash must not swallow the next argument.
   assert.deepEqual(runCmdLine(['C:\\dir with space\\', 'next']), [

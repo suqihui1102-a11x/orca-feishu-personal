@@ -1,15 +1,15 @@
 {
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
-  "id": "feishu-bridge",
-  "name": "Feishu Bridge",
-  "version": "0.3.2",
-  "description": "飞书 / Lark 消息 ↔ Orca Bot：扫码建应用、选择 Orca Bot、直接聊天；无需 Webhook 或 MCP；默认拒绝、最小权限（仅 secrets:own + storage:own）、零遥测、凭据脱敏；企业内网 TLS 拦截开箱可用（合并系统根证书，不关闭校验）；支持 OnIt 处理表情、/BotName 多 Bot 路由、主标签页与右侧栏双入口、引用/合并转发在不可信边界内安全展开，群聊可仅私聊回复触发者。非官方插件，与飞书 / Lark 无隶属关系。",
+  "id": "feishu-bridge-personal",
+  "name": "Feishu Bridge Personal",
+  "version": "0.4.0",
+  "description": "飞书 / Lark 消息 ↔ Orca Bot：话题隔离、白名单个人自 @、扫码建应用；无需 Webhook 或 MCP；默认拒绝、最小权限（仅 secrets:own + storage:own）、零遥测、凭据脱敏；企业内网 TLS 拦截开箱可用（合并系统根证书，不关闭校验）；支持 OnIt 处理表情、/BotName 多 Bot 路由、主标签页与右侧栏双入口、引用/合并转发在不可信边界内安全展开，群聊可仅私聊回复触发者。非官方插件，与飞书 / Lark 无隶属关系。",
   "license": "MIT",
-  "repository": "https://github.com/williamscohen/orca-feishu-plugin",
+  "repository": "https://github.com/suqihui1102-a11x/orca-feishu-personal",
   "author": {
-    "name": "williamscohen",
-    "url": "https://github.com/williamscohen"
+    "name": "suqihui1102-a11x",
+    "url": "https://github.com/suqihui1102-a11x"
   },
   "icon": "assets/icon.png",
   "cover": {
@@ -25,8 +25,8 @@
   "contributes": {
     "panels": [
       {
-        "id": "feishu",
-        "title": "Feishu",
+        "id": "feishu-personal",
+        "title": "Feishu Personal",
         "icon": "bot",
         "entry": "dist/panel.html",
         "ui": "html"
@@ -34,30 +34,30 @@
     ],
     "statusBarItems": [
       {
-        "id": "feishu",
-        "text": "Feishu",
+        "id": "feishu-personal",
+        "text": "Feishu Personal",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "Feishu Bridge",
-        "command": "feishu.reconnect"
+        "tooltip": "Feishu Bridge Personal",
+        "command": "feishu-personal.reconnect"
       }
     ],
     "commands": [
       {
-        "id": "feishu.reconnect",
+        "id": "feishu-personal.reconnect",
         "title": "重新连接 Feishu"
       },
       {
-        "id": "feishu.status",
+        "id": "feishu-personal.status",
         "title": "查看 Feishu 连接状态"
       }
     ],
     "customEditors": [
       {
-        "id": "feishu-panel-editor",
-        "title": "Feishu Bridge",
+        "id": "feishu-personal-panel-editor",
+        "title": "Feishu Bridge Personal",
         "icon": "assets/icon.png",
-        "extensions": [".feishu-bridge"],
+        "extensions": [".feishu-bridge-personal"],
         "entry": "dist/panel.html",
         "priority": "default",
         "contentKind": "text"
@@ -65,9 +65,9 @@
     ],
     "newFiles": [
       {
-        "id": "feishu-bridge-file",
-        "title": "新建 Feishu Bridge 面板",
-        "extension": ".feishu-bridge",
+        "id": "feishu-personal-file",
+        "title": "新建 Feishu Bridge Personal 面板",
+        "extension": ".feishu-bridge-personal",
         "icon": "assets/icon.png"
       }
     ]

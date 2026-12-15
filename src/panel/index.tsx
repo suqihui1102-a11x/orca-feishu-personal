@@ -10,7 +10,7 @@ function showFatal(message: string): void {
   const box = document.createElement('div')
   box.className = 'fatal'
   const title = document.createElement('strong')
-  title.textContent = 'Feishu Bridge 面板无法打开'
+  title.textContent = 'Feishu Bridge Personal 面板无法打开'
   const detail = document.createElement('p')
   detail.textContent = message
   box.append(title, detail)

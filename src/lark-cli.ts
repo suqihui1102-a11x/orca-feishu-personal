@@ -1,0 +1,153 @@
+import { execFile } from 'node:child_process'
+import type { PersonalChatRule } from './config'
+import type { IncomingMessage } from './incoming'
+import type { RawReferenceItem } from './reference'
+
+interface CliMessage {
+  message_id: string
+  chat_id?: string
+  msg_type: string
+  sender?: { id?: string; sender_type?: string; type?: string; name?: string }
+  create_time: string | number
+  deleted?: boolean
+  content?: string
+  root_id?: string
+  parent_id?: string
+  reply_to?: string
+  thread_id?: string
+  mentions?: { key: string; id: string | { open_id?: string }; name?: string }[]
+}
+
+interface Data {
+  messages?: CliMessage[]
+  message_id?: string
+  thread_id?: string
+  has_more?: boolean
+  page_token?: string
+}
+
+export type RunCli = (args: string[], stdin?: string) => Promise<Data>
+
+export function decodeCli(output: string, failed: boolean): Data {
+  let result
+  try {
+    result = JSON.parse(output)
+  } catch {
+    throw new Error('lark-cli 未返回有效 JSON，请检查安装与登录状态')
+  }
+  if (!failed && result?.ok === true && result.data && result.identity === 'user') return result.data
+  // stderr 可能包含正文、凭据或授权链接，只暴露固定的分类和错误码。
+  const e = result?.error
+  if (e?.type === 'missing_scope' || e?.subtype === 'missing_scope' || e?.missing_scopes?.length || e?.code === 99991679) {
+    const scopes = Array.isArray(e?.missing_scopes)
+      ? e.missing_scopes.filter((s: unknown) => typeof s === 'string' && /^im:[a-z_.:]+$/.test(s)) : []
+    throw new Error('missing_scope ' + scopes.join(', '))
+  }
+  if (e?.type === 'rate_limit' || e?.subtype === 'rate_limit' || e?.code === 429 || e?.code === 99991400) throw new Error('rate_limit')
+  if (e?.subtype === 'not_found') throw new Error('not_found')
+  if (e?.subtype === 'invalid_markdown' || (e?.type === 'validation' &&
+      /(?:invalid|unsupported|parse|invalid format).*markdown|markdown.*(?:invalid|unsupported|parse)/i.test(e.message))) {
+    throw new Error('invalid_markdown')
+  }
+  throw new Error('lark-cli 调用失败' + (Number.isInteger(e?.code) ? ' (' + e.code + ')' : ''))
+}
+
+const execute: RunCli = (args, stdin) => new Promise((resolve, reject) => {
+  const child = execFile('lark-cli', args, { timeout: 20_000, maxBuffer: 8 * 1024 * 1024,
+    env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' },
+    windowsHide: true }, (error, stdout, stderr) => {
+    try {
+      if (error?.code === 'ENOENT') throw new Error('未找到 lark-cli，请检查 PATH')
+      resolve(decodeCli(error ? (stderr.trim() || stdout) : stdout, !!error))
+    } catch (err) {
+      reject(err)
+    }
+  })
+  child.stdin?.on('error', () => {})
+  child.stdin?.end(stdin)
+})
+
+function timestamp(value: number | string): { ms: number; minuteOnly: boolean } {
+  const n = Number(value)
+  if (Number.isFinite(n)) return { ms: n < 1e12 ? n * 1000 : n, minuteOnly: false }
+  const text = String(value).trim()
+  const minuteOnly = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(text)
+  return { ms: Date.parse(minuteOnly ? text.replace(' ', 'T') : text), minuteOnly }
+}
+
+export class LarkCli {
+  constructor(private readonly run: RunCli = execute) {}
+
+  async list(rule: PersonalChatRule, since: number, thread?: string): Promise<IncomingMessage[]> {
+    const args = thread
+      ? ['+threads-messages-list', '--as', 'user', '--thread', thread, '--order', 'desc', '--page-size', '30']
+      : ['+chat-messages-list', '--as', 'user', '--chat-id', rule.chatId, '--start',
+          new Date(since).toISOString(), '--order', 'asc', '--page-size', '50']
+    const messages: IncomingMessage[] = []
+    let token: string | undefined
+    const seen = new Set<string>()
+    do {
+      let data: Data
+      try {
+        data = await this.run(['im', ...args, '--no-reactions', '--format', 'json',
+          ...(token ? ['--page-token', token] : [])])
+      } catch (err) {
+        if (thread && err instanceof Error && err.message === 'not_found') return []
+        throw err
+      }
+      if (!Array.isArray(data.messages)) throw new Error('lark-cli 缺少 messages')
+      let reachedStart = false
+      const upperCap = Math.max(Date.now(), since)
+      for (const row of data.messages) {
+        const parsed = timestamp(row.create_time)
+        if (!Number.isFinite(parsed.ms) || row.deleted || !row.message_id ||
+            (row.chat_id && row.chat_id !== rule.chatId)) continue
+        const upper = parsed.minuteOnly ? parsed.ms + 59_999 : parsed.ms
+        if (upper < since) {
+          reachedStart = true
+          continue
+        }
+        const createTime = parsed.minuteOnly ? Math.min(upperCap, upper) : parsed.ms
+        messages.push({
+          messageId: row.message_id, source: 'user', chatId: rule.chatId, chatType: rule.chatType,
+          senderId: row.sender?.id ?? '', senderName: row.sender?.name,
+          senderType: row.sender?.sender_type ?? row.sender?.type, mentionedBot: false,
+          rootId: row.root_id, threadId: row.thread_id, parentId: row.parent_id || row.reply_to, createTime,
+          rawContentType: row.msg_type, content: typeof row.content === 'string' ? row.content : '',
+          mentions: row.mentions?.map(m => ({
+            key: m.key, name: m.name, openId: typeof m.id === 'string' ? m.id : m.id?.open_id
+          }))
+        })
+      }
+      if (!data.has_more || (thread && reachedStart)) break
+      token = data.page_token
+      if (!token || seen.has(token)) throw new Error('lark-cli 分页游标异常')
+      seen.add(token)
+    } while (token)
+    return thread ? messages.reverse() : messages
+  }
+
+  async fetchRawMessage(id: string): Promise<RawReferenceItem[]> {
+    const data = await this.run(['im', '+messages-mget', '--as', 'user', '--message-ids', id,
+      '--no-reactions', '--format', 'json'])
+    return (data.messages ?? []).filter(m => m.message_id === id).map(m => ({
+      message_id: id, msg_type: m.msg_type, sender: m.sender, deleted: m.deleted,
+      body: { content: JSON.stringify({ text: m.content }) }
+    }))
+  }
+
+  async reply(root: string, uuid: string, text: string) {
+    const send = (format: string) => this.run(['im', '+messages-reply', '--as', 'user',
+      '--message-id', root, '--reply-in-thread', '--idempotency-key', uuid,
+      format, '-', '--format', 'json'], text)
+    let data: Data
+    try {
+      data = await send('--markdown')
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'invalid_markdown') throw error
+      data = await send('--text')
+    }
+    if (!data.message_id) throw new Error('lark-cli 缺少发送回执')
+    return { messageId: data.message_id, threadId: data.thread_id }
+  }
+}

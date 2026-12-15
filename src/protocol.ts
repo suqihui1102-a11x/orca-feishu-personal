@@ -1,3 +1,4 @@
+import type { GroupReplyMode, PersonalConfig } from './config'
 // The panel <-> worker contract, declared once and imported by both sides.
 // Everything here is plain JSON data; the worker never sends the app secret back.
 
@@ -22,7 +23,7 @@ export interface LastRefused {
 /** Feishu (China) or Lark (international). Feishu is the default. */
 export type QrDomain = 'feishu' | 'lark'
 
-export interface ConfigView {
+export interface ConfigView extends PersonalConfig {
   appId: string
   domain: QrDomain
   botName: string
@@ -30,7 +31,7 @@ export interface ConfigView {
   groupsEnabled: boolean
   groupAllowlist: string[]
   groupSenderAllowlist: string[]
-  groupReplyMode: 'in-place' | 'owner-dm'
+  groupReplyMode: GroupReplyMode
   routableBots: string[]
   onItReaction: boolean
   showProgress: boolean
@@ -38,7 +39,7 @@ export interface ConfigView {
   hasSecret: boolean
 }
 
-export interface ConfigInput {
+export interface ConfigInput extends Partial<PersonalConfig> {
   appId: string
   /** Absent keeps the stored domain. Both setup views may set it. */
   domain?: QrDomain
@@ -47,7 +48,7 @@ export interface ConfigInput {
   groupsEnabled: boolean
   groupAllowlist: string[]
   groupSenderAllowlist: string[]
-  groupReplyMode?: 'in-place' | 'owner-dm'
+  groupReplyMode?: GroupReplyMode
   routableBots?: string[]
   onItReaction?: boolean
   showProgress: boolean
@@ -62,6 +63,8 @@ export interface ConfigInput {
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error'
 
 export interface StatusView {
+  pollerState: 'off' | 'running' | 'error'
+  pollerError: string | null
   state: ConnectionState
   /** Last sanitized connection error, or null. */
   error: string | null

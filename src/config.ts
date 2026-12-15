@@ -4,9 +4,24 @@ import type { LastRefused, QrDomain } from './protocol'
 import { REFUSED_ID_MAX_LENGTH } from './refused'
 import { collapseInlineUnrenderable } from './text'
 
-export type GroupReplyMode = 'in-place' | 'owner-dm'
+export type GroupReplyMode = 'in-place' | 'thread' | 'owner-dm'
 
-export interface BridgeConfig {
+export interface PersonalChatRule {
+  chatId: string
+  chatType: 'group' | 'p2p'
+  replyAs: 'bot' | 'owner-dm' | 'user'
+  followUp: 'owner' | 'explicit'
+  p2pPrefix?: string
+}
+
+export interface PersonalConfig {
+  ownerOpenId: string
+  personalSelfAtEnabled: boolean
+  personalPollIntervalSec: number
+  personalChats: PersonalChatRule[]
+}
+
+export interface BridgeConfig extends PersonalConfig {
   appId: string
   /**
    * Which open platform the app lives on. Feishu (China) is the default; Lark
@@ -121,6 +136,10 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   groupAllowlist: [],
   groupSenderAllowlist: [],
   groupReplyMode: 'in-place',
+  ownerOpenId: '',
+  personalSelfAtEnabled: false,
+  personalPollIntervalSec: 8,
+  personalChats: [],
   routableBots: [],
   onItReaction: true,
   showProgress: false,
@@ -154,7 +173,29 @@ function asString(value: unknown): string {
 export function normalizeConfig(raw: unknown): BridgeConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_CONFIG }
   const value = raw as Record<string, unknown>
+  const personalChats: PersonalChatRule[] = []
+  const seen = new Set<string>()
+  for (const rule of Array.isArray(value.personalChats) ? value.personalChats : []) {
+    const chatId = asString(rule?.chatId)
+    if (!/^oc_[a-zA-Z0-9_-]+$/.test(chatId) || seen.has(chatId) ||
+        !['group', 'p2p'].includes(rule.chatType) ||
+        !['bot', 'owner-dm', 'user'].includes(rule.replyAs) ||
+        (rule.followUp !== undefined && !['owner', 'explicit'].includes(rule.followUp))) continue
+    seen.add(chatId)
+    const entry: PersonalChatRule = {
+      chatId, chatType: rule.chatType, replyAs: rule.replyAs, followUp: rule.followUp ?? 'owner'
+    }
+    // 前缀末尾的空格是命令边界，必须保留。
+    if (rule.chatType === 'p2p' && asString(rule.p2pPrefix)) entry.p2pPrefix = rule.p2pPrefix
+    personalChats.push(entry)
+  }
+  const interval = value.personalPollIntervalSec
   return {
+    ownerOpenId: asString(value.ownerOpenId),
+    personalSelfAtEnabled: value.personalSelfAtEnabled === true,
+    personalPollIntervalSec: typeof interval === 'number' && Number.isFinite(interval)
+      ? Math.max(5, Math.min(120, Math.trunc(interval))) : 8,
+    personalChats,
     appId: asString(value.appId),
     // Only the international brand is distinct; missing or damaged means Feishu.
     domain: value.domain === 'lark' ? 'lark' : 'feishu',
@@ -166,8 +207,8 @@ export function normalizeConfig(raw: unknown): BridgeConfig {
     // the value (rather than inserting the owner implicitly here) preserves
     // what the panel shows; QR onboarding adds the scanning owner explicitly.
     groupSenderAllowlist: normalizeStringList(value.groupSenderAllowlist),
-    // Only the explicit private mode is distinct; anything else replies in place.
-    groupReplyMode: value.groupReplyMode === 'owner-dm' ? 'owner-dm' : 'in-place',
+    groupReplyMode: value.groupReplyMode === 'owner-dm' || value.groupReplyMode === 'thread'
+      ? value.groupReplyMode : 'in-place',
     routableBots: normalizeStringList(value.routableBots).slice(0, MAX_ROUTABLE_BOTS),
     // On by default. Only an explicit `false` turns the reaction off; an older
     // config (field absent) gets the new default, and a damaged value stays on.

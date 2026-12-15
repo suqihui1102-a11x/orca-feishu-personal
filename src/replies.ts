@@ -179,7 +179,7 @@ export function handoffPrefix(body: string | null | undefined): string {
  * when absent.
  *
  * The real entry is a mail envelope, not the bare body: `orca agent read`
- * returns it as `──── From: PLUGIN:FEISHU-BRIDGE … ────\nSubject: …\n<body>
+ * returns it as `──── From: PLUGIN:FEISHU-BRIDGE-PERSONAL … ────\nSubject: …\n<body>
  * \n[Payload: …]`, so the body sits in the middle and we must search for it.
  */
 export function handoffEntryIndex(

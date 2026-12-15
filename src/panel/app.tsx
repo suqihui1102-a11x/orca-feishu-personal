@@ -17,6 +17,7 @@ import {
   decideView,
   draftFromConfig,
   draftToInput,
+  personalFields,
   INITIAL_QR_STATE,
   isDiscreteDraftKey,
   mergeConfigIntoDraft,
@@ -40,6 +41,10 @@ const EMPTY_CONFIG: ConfigView = {
   groupAllowlist: [],
   groupSenderAllowlist: [],
   groupReplyMode: 'in-place',
+  ownerOpenId: '',
+  personalSelfAtEnabled: false,
+  personalPollIntervalSec: 8,
+  personalChats: [],
   routableBots: [],
   onItReaction: true,
   showProgress: false,
@@ -186,7 +191,7 @@ export function App(): JSX.Element {
         if (!mounted) return
         resetFromServer(configView)
         setStatus(statusView)
-        setView(decideView(configView))
+        setView(configView.personalSelfAtEnabled ? 'settings' : decideView(configView))
         setAuthMethod(configView.appId.trim() ? '已配置' : '未配置')
         setLoading(false)
         await refreshBots(false)
@@ -370,6 +375,7 @@ export function App(): JSX.Element {
     // Snapshot the text at click time, then merge it onto the newest saved
     // snapshot when the queued save runs so discrete auto-saves are included.
     const text = {
+      ...personalFields(draftRef.current),
       dmAllowlist: draftRef.current.dmAllowlist,
       groupAllowlist: draftRef.current.groupAllowlist,
       groupSenderAllowlist: draftRef.current.groupSenderAllowlist
@@ -378,13 +384,18 @@ export function App(): JSX.Element {
       () => buildTextSaveInput(configRef.current, { ...draftFromConfig(configRef.current), ...text }),
       {
         successToast: '已保存',
+        onSuccess: () => {
+          if (JSON.stringify(personalFields(draftRef.current)) === JSON.stringify(personalFields(text))) {
+            commitDraft({ ...draftRef.current, ...personalFields(configRef.current) })
+          }
+        },
         onFailure: (message) => setSettingsError(message)
       }
     ).finally(() => {
       savingTextRef.current = false
       setSavingText(false)
     })
-  }, [enqueueSave])
+  }, [commitDraft, enqueueSave])
 
   const revertText = useCallback((): void => {
     commitDraft(revertTextDraft(draftRef.current, configRef.current))
@@ -677,12 +688,15 @@ export function App(): JSX.Element {
           <span class="brand-icon">
             <BrandMark />
           </span>
-          <span class="brand-name">Feishu Bridge</span>
+          <span class="brand-name">Feishu Bridge Personal</span>
         </div>
         <div class="topbar-actions">
-          {view === 'setup' && configured ? (
-            <button type="button" class="btn btn-sm" onClick={() => setView('settings')}>
-              返回设置
+          {view === 'setup' ? (
+            <button type="button" class="btn btn-sm" onClick={() => {
+              setSettingsTab(configured ? 'connect' : 'personal')
+              setView('settings')
+            }}>
+              {configured ? '返回设置' : '个人自 @'}
             </button>
           ) : null}
           {topbarState}
@@ -754,10 +768,10 @@ export function App(): JSX.Element {
       </main>
 
       {view === 'settings' && textDirty ? (
-        <div class="save-bar" role="region" aria-label="未保存的白名单更改">
+        <div class="save-bar" role="region" aria-label="未保存的设置更改">
           <div class="save-bar-inner">
             <span class="save-bar-text">
-              白名单有 {textDirtyGroups} 项未保存更改
+              设置有 {textDirtyGroups} 项未保存更改
             </span>
             <div class="save-bar-actions">
               <button type="button" class="btn btn-sm" disabled={busyAny} onClick={revertText}>
@@ -778,7 +792,7 @@ export function App(): JSX.Element {
 
       {pendingLeave ? (
         <Modal
-          title="白名单有未保存的更改"
+          title="设置有未保存的更改"
           confirmLabel={
             pendingLeave === 'connect' && connected ? '保存并重连' : '保存并继续'
           }
@@ -788,7 +802,7 @@ export function App(): JSX.Element {
           onSecondary={confirmLeaveDiscarding}
           onConfirm={() => void confirmLeaveSaving()}
         >
-          有 {textDirtyGroups} 项白名单修改尚未保存。先保存这些更改，还是放弃它们继续？
+          有 {textDirtyGroups} 项设置修改尚未保存。先保存这些更改，还是放弃它们继续？
         </Modal>
       ) : null}
 

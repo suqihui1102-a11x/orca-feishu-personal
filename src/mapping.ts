@@ -1,4 +1,6 @@
 // The Feishu chat -> Orca Bot chat mapping survives worker restarts in storage.
+import { MessageState } from './message-state'
+import { ThreadSessions } from './thread-session'
 import { STORAGE_KEYS } from './config'
 
 export interface ChatMapping {
@@ -28,10 +30,17 @@ function normalizeMappings(raw: unknown): Record<string, ChatMapping> {
 }
 
 export class MappingStore {
+  readonly threads: ThreadSessions
+  readonly messages: MessageState
+  private tail = Promise.resolve()
+
   constructor(
     private readonly storage: JsonStorage,
     private readonly key = STORAGE_KEYS.mappings
-  ) {}
+  ) {
+    this.threads = new ThreadSessions(storage)
+    this.messages = new MessageState(storage)
+  }
 
   async load(): Promise<Record<string, ChatMapping>> {
     return normalizeMappings(await this.storage.get(this.key))
@@ -42,16 +51,23 @@ export class MappingStore {
     return all[feishuChatId] ?? null
   }
 
-  async set(feishuChatId: string, orcaChatId: string, now = Date.now()): Promise<void> {
-    const all = await this.load()
-    all[feishuChatId] = { orcaChatId, updatedAt: now }
-    await this.storage.set(this.key, prune(all))
+  set(feishuChatId: string, orcaChatId: string, now = Date.now()): Promise<void> {
+    return this.write(feishuChatId, { orcaChatId, updatedAt: now })
   }
 
-  async remove(feishuChatId: string): Promise<void> {
-    const all = await this.load()
-    delete all[feishuChatId]
-    await this.storage.set(this.key, all)
+  remove(feishuChatId: string): Promise<void> {
+    return this.write(feishuChatId, null)
+  }
+
+  private write(key: string, value: ChatMapping | null) {
+    const run = this.tail.then(async () => {
+      const all = await this.load()
+      if (value) all[key] = value
+      else delete all[key]
+      await this.storage.set(this.key, prune(all))
+    })
+    this.tail = run.catch(() => {})
+    return run
   }
 }
 

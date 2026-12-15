@@ -1,3 +1,4 @@
+import type { GroupReplyMode, PersonalConfig } from '../config'
 // Pure panel state helpers. This module deliberately has no DOM or `window`
 // access so Node tests can cover the view decision, drafts and QR reducer.
 import type {
@@ -37,7 +38,7 @@ export const DOMAIN_LABEL: Record<QrDomain, string> = {
   lark: 'Lark（国际版）'
 }
 
-export interface DraftConfig {
+export interface DraftConfig extends PersonalConfig {
   appId: string
   domain: QrDomain
   botName: string
@@ -46,7 +47,7 @@ export interface DraftConfig {
   groupsEnabled: boolean
   groupAllowlist: string
   groupSenderAllowlist: string
-  groupReplyMode: 'in-place' | 'owner-dm'
+  groupReplyMode: GroupReplyMode
   /** Names ticked in the routing allowlist. */
   routableBots: string[]
   onItReaction: boolean
@@ -90,8 +91,18 @@ export function isDiscreteDraftKey(key: string): key is DiscreteDraftKey {
   return (DISCRETE_DRAFT_KEYS as readonly string[]).includes(key)
 }
 
+export function personalFields(value: PersonalConfig): PersonalConfig {
+  const { ownerOpenId, personalPollIntervalSec, personalSelfAtEnabled, personalChats } = value
+  return { ownerOpenId, personalPollIntervalSec, personalSelfAtEnabled, personalChats }
+}
+
+function personalDirty(draft: DraftConfig, saved: ConfigView) {
+  return JSON.stringify(personalFields(draft)) !== JSON.stringify(personalFields(saved))
+}
+
 export function draftFromConfig(config: ConfigView): DraftConfig {
   return {
+    ...personalFields(config),
     appId: config.appId,
     domain: config.domain,
     botName: config.botName,
@@ -142,6 +153,7 @@ export function appendAllowedId(text: string, id: string): string {
 /** The draft from the settings view, in the shape `config.save` takes. */
 export function draftToInput(draft: DraftConfig): ConfigInput {
   return {
+    ...personalFields(draft),
     appId: draft.appId.trim(),
     domain: draft.domain,
     botName: draft.botName.trim(),
@@ -160,6 +172,7 @@ export function draftToInput(draft: DraftConfig): ConfigInput {
 /** True when saving the draft would change what the worker stores. */
 export function isConfigDirty(draft: DraftConfig, saved: ConfigView): boolean {
   return (
+    personalDirty(draft, saved) ||
     draft.appId.trim() !== saved.appId.trim() ||
     draft.domain !== saved.domain ||
     draft.botName.trim() !== saved.botName.trim() ||
@@ -185,7 +198,7 @@ export function dirtyTextKeys(draft: DraftConfig, saved: ConfigView): TextDraftK
 }
 
 export function countDirtyTextKeys(draft: DraftConfig, saved: ConfigView): number {
-  return dirtyTextKeys(draft, saved).length
+  return dirtyTextKeys(draft, saved).length + Number(personalDirty(draft, saved))
 }
 
 export function isTextDraftDirty(draft: DraftConfig, saved: ConfigView): boolean {
@@ -273,6 +286,7 @@ export function appendRefusedToDraft(
 export function revertTextDraft(draft: DraftConfig, saved: ConfigView): DraftConfig {
   return {
     ...draft,
+    ...personalFields(saved),
     dmAllowlist: idsToText(saved.dmAllowlist),
     groupAllowlist: idsToText(saved.groupAllowlist),
     groupSenderAllowlist: idsToText(saved.groupSenderAllowlist)
@@ -293,6 +307,7 @@ export function mergeConfigIntoDraft(
   pendingDiscreteKeys: ReadonlySet<DiscreteDraftKey> = new Set()
 ): DraftConfig {
   const merged = draftFromConfig(next)
+  if (personalDirty(draft, previous)) Object.assign(merged, personalFields(draft))
   for (const key of TEXT_DRAFT_KEYS) {
     if (!sameList(parseIdLines(draft[key]), previous[key])) merged[key] = draft[key]
   }

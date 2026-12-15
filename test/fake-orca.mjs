@@ -10,11 +10,11 @@ if (!statePath) {
 }
 
 // Orca caps a chat title at 80 UTF-16 units, prefixes a plugin sender's title
-// with its address (22 units) and clips the subject at a word boundary to the
-// remaining 58. Mirror that shape so tests catch a subject that would no
+// with its address (31 units) and clips the subject at a word boundary to the
+// remaining 49. Mirror that shape so tests catch a subject that would no
 // longer be discoverable.
-const TITLE_PREFIX = "plugin:feishu-bridge: "
-const TITLE_SUBJECT_MAX = 58
+const TITLE_PREFIX = "plugin:feishu-bridge-personal: "
+const TITLE_SUBJECT_MAX = 49
 
 function clipAtWord(value, max) {
   if (value.length <= max) return value
@@ -96,6 +96,7 @@ if (command === 'bot list') {
   else entries.push({ kind: 'message', role: 'user', text: '(no reply yet)' })
   finish({ ok: true, result: { orcaSessionId: chatId, entries, limited: false, state: state.state ?? 'done' } })
 } else if (command === 'orchestration send') {
+  if (flag('--from') !== 'plugin:feishu-bridge-personal') fail('wrong_sender', '插件身份不匹配')
   const bodyFile = flag('--body-file')
   const body = bodyFile ? readFileSync(bodyFile, 'utf8') : (flag('--body') ?? '')
   const subject = flag('--subject') ?? ''
