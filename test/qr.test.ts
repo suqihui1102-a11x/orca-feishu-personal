@@ -324,7 +324,7 @@ test('a persistence failure is reported as an error and never logs the secret', 
     onUpdate: log.onUpdate,
     log: (message) => logs.push(message),
     onSuccess: () => {
-      throw new Error('keyring unavailable')
+      throw new Error('keyring echoed secret-should-not-leak')
     },
     register: async (options) => {
       options.onQRCodeReady({ url: AUTH_URL, expireIn: 60 })
@@ -341,6 +341,7 @@ test('a persistence failure is reported as an error and never logs the secret', 
   assert.equal(start.ok, true)
   await flush()
   assert.ok(log.events.some((event) => event.status === 'error'))
+  assert.match(log.events.at(-1)?.error ?? '', /请检查系统密钥库/)
   assert.equal(JSON.stringify(log.events).includes('secret-should-not-leak'), false)
   assert.equal(logs.join(' ').includes('secret-should-not-leak'), false)
 })

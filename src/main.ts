@@ -32,9 +32,12 @@ import {
 } from './config'
 import { truncateUtf16 } from './chunk'
 import { Deduper } from './dedup'
-import { createRedactingLogger } from './logger'
+import { createRedactingLogger, scrubSecrets } from './logger'
 import { MappingStore, type JsonStorage } from './mapping'
-import { QrAuthManager, type QrAuthResult, type RegisterAppFn, type RenderQrFn } from './qr'
+import {
+  KEYRING_UNAVAILABLE, SECRET_SAVE_FAILED, QrAuthManager,
+  type QrAuthResult, type RegisterAppFn, type RenderQrFn
+} from './qr'
 import { ReferenceExpander } from './reference'
 import { RefusedRecorder } from './refused'
 import { installSystemCaTrust } from './system-ca'
@@ -216,6 +219,7 @@ class FeishuBridgeRuntime {
     try {
       const secret = await this.orca.secrets.get(SECRET_KEY)
       this.hasSecret = typeof secret === 'string' && secret.length > 0
+      if (secret) this.redactedSecrets.add(secret)
     } catch (error) {
       this.hasSecret = false
       this.log(`读取密钥状态失败：${describeError(error)}`)
@@ -323,7 +327,7 @@ class FeishuBridgeRuntime {
       if (protection.status !== 'os-keyring') {
         return {
           ok: false,
-          error: '系统密钥库不可用，拒绝保存 App Secret（不会退回到明文存储）。'
+          error: KEYRING_UNAVAILABLE.message
         }
       }
       await this.orca.secrets.set(SECRET_KEY, secret)
@@ -332,9 +336,9 @@ class FeishuBridgeRuntime {
       this.postConfig()
       this.postStatus()
       return { ok: true, hasSecret: true }
-    } catch (error) {
-      this.log(`保存密钥失败：${describeError(error)}`)
-      return { ok: false, error: sanitizeCliText(describeError(error)) || '保存密钥失败。' }
+    } catch {
+      this.log('保存密钥失败')
+      return { ok: false, error: SECRET_SAVE_FAILED }
     }
   }
 
@@ -354,8 +358,13 @@ class FeishuBridgeRuntime {
     }
   }
 
-  private startQr(domain: QrDomain | undefined): Promise<QrStartResult> {
-    return this.qrAuth.start({ domain: domain === 'lark' ? 'lark' : 'feishu' })
+  private async startQr(domain: QrDomain | undefined): Promise<QrStartResult> {
+    const result = await this.qrAuth.start({ domain: domain === 'lark' ? 'lark' : 'feishu' })
+    return this.sanitizeQrError(result)
+  }
+
+  private sanitizeQrError<T extends QrStartResult | QrUpdateEvent>(value: T): T {
+    return value.error ? { ...value, error: sanitizeCliText(this.redactSecrets(value.error)) } : value
   }
 
   /**
@@ -366,7 +375,7 @@ class FeishuBridgeRuntime {
     // Same pre-check as the manual path: never fall back to plaintext.
     const protection = await this.orca.host.call('secrets.protection')
     if (protection.status !== 'os-keyring') {
-      throw new Error('系统密钥库不可用，拒绝保存 App Secret（不会退回到明文存储）。')
+      throw KEYRING_UNAVAILABLE
     }
     await this.orca.secrets.set(SECRET_KEY, result.appSecret)
     this.redactedSecrets.add(result.appSecret)
@@ -398,7 +407,7 @@ class FeishuBridgeRuntime {
 
   private postQrUpdate(event: QrUpdateEvent): void {
     try {
-      this.orca.panels.post('qr.update', event)
+      this.orca.panels.post('qr.update', this.sanitizeQrError(event))
     } catch {
       // No open panel.
     }
@@ -629,7 +638,7 @@ class FeishuBridgeRuntime {
 
   private connectFailed(error: string): ActionResult {
     this.syncPoller()
-    const message = this.redactSecrets(sanitizeCliText(error)) || '连接失败。'
+    const message = sanitizeCliText(this.redactSecrets(error)) || '连接失败。'
     this.setState('error', message)
     return { ok: false, error: message }
   }
@@ -739,12 +748,8 @@ class FeishuBridgeRuntime {
 
   /** Removes every secret seen this run from text shown in UI/log surfaces. */
   private redactSecrets(text: string): string {
-    if (!text) return text
-    let redacted = text
-    for (const secret of this.redactedSecrets) {
-      if (secret.length >= 4) redacted = redacted.split(secret).join('[已隐藏]')
-    }
-    return redacted
+    // 新旧密钥有公共前缀时优先替换完整长值。
+    return scrubSecrets(text, [...this.redactedSecrets].sort((a, b) => b.length - a.length), '[已隐藏]')
   }
 
   private setState(state: ConnectionState, error: string | null = null): void {

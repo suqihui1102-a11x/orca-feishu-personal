@@ -110802,11 +110802,11 @@ function readField(value, key) {
     return void 0;
   }
 }
-function scrubSecrets(text, secrets) {
+function scrubSecrets(text, secrets, replacement = REDACTED) {
   let result = text;
   for (const secret of secrets) {
     if (secret.length === 0) continue;
-    result = result.split(secret).join(REDACTED);
+    result = result.split(secret).join(replacement);
   }
   return result.replace(
     /("?(?:app_secret|appSecret|tenant_access_token)"?\s*[:=]\s*)("[^"]*"|[^\s,;}]+)/gi,
@@ -111078,6 +111078,8 @@ function prune(all) {
 
 // src/qr.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
+var KEYRING_UNAVAILABLE = new Error("\u7CFB\u7EDF\u5BC6\u94A5\u5E93\u4E0D\u53EF\u7528\uFF0C\u62D2\u7EDD\u4FDD\u5B58 App Secret\uFF08\u4E0D\u4F1A\u9000\u56DE\u5230\u660E\u6587\u5B58\u50A8\uFF09\u3002");
+var SECRET_SAVE_FAILED = "\u4FDD\u5B58 App Secret \u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7CFB\u7EDF\u5BC6\u94A5\u5E93\u540E\u91CD\u8BD5\u3002";
 var QR_TIMEOUT_MS = 15e3;
 var DOMAINS = {
   feishu: "accounts.feishu.cn",
@@ -111267,11 +111269,11 @@ var QrAuthManager = class {
     try {
       await this.onSuccess?.({ appId, appSecret, userOpenId, domain });
     } catch (error) {
-      this.log(`\u4FDD\u5B58\u6388\u6743\u7ED3\u679C\u5931\u8D25\uFF1A${session.id}`);
+      this.log("\u4FDD\u5B58\u6388\u6743\u7ED3\u679C\u5931\u8D25");
       this.emit({
         sessionId: session.id,
         status: "error",
-        error: errorDescriptionOf(error) || "\u4FDD\u5B58 App Secret \u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002"
+        error: error === KEYRING_UNAVAILABLE ? KEYRING_UNAVAILABLE.message : SECRET_SAVE_FAILED
       });
       return;
     }
@@ -111484,6 +111486,7 @@ var FeishuBridgeRuntime = class {
     try {
       const secret = await this.orca.secrets.get(SECRET_KEY);
       this.hasSecret = typeof secret === "string" && secret.length > 0;
+      if (secret) this.redactedSecrets.add(secret);
     } catch (error) {
       this.hasSecret = false;
       this.log(`\u8BFB\u53D6\u5BC6\u94A5\u72B6\u6001\u5931\u8D25\uFF1A${describeError2(error)}`);
@@ -111577,7 +111580,7 @@ var FeishuBridgeRuntime = class {
       if (protection.status !== "os-keyring") {
         return {
           ok: false,
-          error: "\u7CFB\u7EDF\u5BC6\u94A5\u5E93\u4E0D\u53EF\u7528\uFF0C\u62D2\u7EDD\u4FDD\u5B58 App Secret\uFF08\u4E0D\u4F1A\u9000\u56DE\u5230\u660E\u6587\u5B58\u50A8\uFF09\u3002"
+          error: KEYRING_UNAVAILABLE.message
         };
       }
       await this.orca.secrets.set(SECRET_KEY, secret);
@@ -111586,9 +111589,9 @@ var FeishuBridgeRuntime = class {
       this.postConfig();
       this.postStatus();
       return { ok: true, hasSecret: true };
-    } catch (error) {
-      this.log(`\u4FDD\u5B58\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError2(error)}`);
-      return { ok: false, error: sanitizeCliText(describeError2(error)) || "\u4FDD\u5B58\u5BC6\u94A5\u5931\u8D25\u3002" };
+    } catch {
+      this.log("\u4FDD\u5B58\u5BC6\u94A5\u5931\u8D25");
+      return { ok: false, error: SECRET_SAVE_FAILED };
     }
   }
   async clearSecret() {
@@ -111606,8 +111609,12 @@ var FeishuBridgeRuntime = class {
       return { ok: false, error: "\u6E05\u9664\u5BC6\u94A5\u5931\u8D25\u3002" };
     }
   }
-  startQr(domain) {
-    return this.qrAuth.start({ domain: domain === "lark" ? "lark" : "feishu" });
+  async startQr(domain) {
+    const result = await this.qrAuth.start({ domain: domain === "lark" ? "lark" : "feishu" });
+    return this.sanitizeQrError(result);
+  }
+  sanitizeQrError(value) {
+    return value.error ? { ...value, error: sanitizeCliText(this.redactSecrets(value.error)) } : value;
   }
   /**
    * Persists the scanned app's credentials and reconnects. The secret goes
@@ -111616,7 +111623,7 @@ var FeishuBridgeRuntime = class {
   async completeQrAuth(result) {
     const protection = await this.orca.host.call("secrets.protection");
     if (protection.status !== "os-keyring") {
-      throw new Error("\u7CFB\u7EDF\u5BC6\u94A5\u5E93\u4E0D\u53EF\u7528\uFF0C\u62D2\u7EDD\u4FDD\u5B58 App Secret\uFF08\u4E0D\u4F1A\u9000\u56DE\u5230\u660E\u6587\u5B58\u50A8\uFF09\u3002");
+      throw KEYRING_UNAVAILABLE;
     }
     await this.orca.secrets.set(SECRET_KEY, result.appSecret);
     this.redactedSecrets.add(result.appSecret);
@@ -111638,7 +111645,7 @@ var FeishuBridgeRuntime = class {
   }
   postQrUpdate(event) {
     try {
-      this.orca.panels.post("qr.update", event);
+      this.orca.panels.post("qr.update", this.sanitizeQrError(event));
     } catch {
     }
   }
@@ -111863,7 +111870,7 @@ var FeishuBridgeRuntime = class {
   }
   connectFailed(error) {
     this.syncPoller();
-    const message = this.redactSecrets(sanitizeCliText(error)) || "\u8FDE\u63A5\u5931\u8D25\u3002";
+    const message = sanitizeCliText(this.redactSecrets(error)) || "\u8FDE\u63A5\u5931\u8D25\u3002";
     this.setState("error", message);
     return { ok: false, error: message };
   }
@@ -111954,12 +111961,7 @@ var FeishuBridgeRuntime = class {
   }
   /** Removes every secret seen this run from text shown in UI/log surfaces. */
   redactSecrets(text) {
-    if (!text) return text;
-    let redacted = text;
-    for (const secret of this.redactedSecrets) {
-      if (secret.length >= 4) redacted = redacted.split(secret).join("[\u5DF2\u9690\u85CF]");
-    }
-    return redacted;
+    return scrubSecrets(text, [...this.redactedSecrets].sort((a, b) => b.length - a.length), "[\u5DF2\u9690\u85CF]");
   }
   setState(state, error = null) {
     this.state = state;

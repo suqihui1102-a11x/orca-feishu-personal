@@ -71,6 +71,9 @@ export interface QrAuthResult {
   domain: QrDomain
 }
 
+export const KEYRING_UNAVAILABLE = new Error('系统密钥库不可用，拒绝保存 App Secret（不会退回到明文存储）。')
+export const SECRET_SAVE_FAILED = '保存 App Secret 失败，请检查系统密钥库后重试。'
+
 export interface QrAuthManagerOptions {
   register?: RegisterAppFn
   renderQr?: RenderQrFn
@@ -343,12 +346,12 @@ export class QrAuthManager {
     try {
       await this.onSuccess?.({ appId, appSecret, userOpenId, domain })
     } catch (error) {
-      // Never log the raw error: it is downstream of the secret and may echo it.
-      this.log(`保存授权结果失败：${session.id}`)
+      // 保存回调可能回显刚扫码获得的密钥，只透出本地已知的失败原因。
+      this.log('保存授权结果失败')
       this.emit({
         sessionId: session.id,
         status: 'error',
-        error: errorDescriptionOf(error) || '保存 App Secret 失败，请重试。'
+        error: error === KEYRING_UNAVAILABLE ? KEYRING_UNAVAILABLE.message : SECRET_SAVE_FAILED
       })
       return
     }
@@ -360,8 +363,7 @@ export class QrAuthManager {
     this.settle(session)
     const message = describeQrError(error)
     if (message) {
-      // Keep the raw SDK text for diagnosis (it carries no secret even when
-      // the panel message is the friendlier TLS hint).
+      // SDK 诊断可能回显已存密钥，Worker 在日志和面板出口统一脱敏。
       this.log(`二维码授权失败：${session.id} ${errorDescriptionOf(error) || message}`)
       this.emit({ sessionId: session.id, status: 'error', error: message })
     }

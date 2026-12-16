@@ -404,6 +404,10 @@ test('worker logs redact secrets before sanitizing', async () => {
     }
     assert.equal(started.ok, false)
 
+    assert.match(JSON.stringify(started), /upstream echoed \[已隐藏\]/)
+    assert.match(JSON.stringify(worker.posts), /upstream echoed \[已隐藏\]/)
+    assert.doesNotMatch(JSON.stringify([started, worker.posts, worker.logs, host.callsOf('statusBar.update')]),
+      /log-secret-value/)
     const line = worker.logs.find((entry) => entry.includes('二维码授权失败'))
     assert.ok(line, 'expected a QR failure log line')
     assert.equal(line.includes('log-secret-value'), false)
@@ -411,6 +415,61 @@ test('worker logs redact secrets before sanitizing', async () => {
   } finally {
     await worker.deactivate()
     main.resetQrRuntimeOverrides()
+  }
+})
+
+test('只有密钥没有 App ID 时，扫码异常在截断前脱敏并保留网络诊断', async () => {
+  const secret = 'synthetic-marker-credential'
+  main.setQrRuntimeOverrides({
+    register: async () => {
+      throw new Error('network ' + 'x'.repeat(278) + secret + ' '.repeat(2) + 'y'.repeat(300))
+    }
+  })
+  const host = mockHost({ secrets: { appSecret: secret } })
+  const worker = await mountWorker(main, { host })
+  try {
+    const result = await worker.request('qr.start', { domain: 'feishu' }) as ActionResult
+    assert.equal(result.ok, false)
+    assert.match(result.error!, /^network x+\[已隐藏\] y+…$/)
+    assert.equal(result.error!.length, 301)
+    const update = worker.posts.find(p => p.event === 'qr.update')?.payload as { error: string }
+    assert.equal(update.error, result.error)
+    assert.doesNotMatch(JSON.stringify([result, worker.posts, worker.logs, host.callsOf('statusBar.update'),
+      await worker.request('status.get')]), /synthetic/)
+  } finally {
+    await worker.deactivate()
+    main.resetQrRuntimeOverrides()
+  }
+})
+
+test('手动与扫码写入失败不透出异常或新密钥，密钥库不可用有明确说明', async () => {
+  for (const status of ['os-keyring', 'unavailable']) {
+    const secret = 'synthetic-unpersisted-value'
+    main.setQrRuntimeOverrides({
+      register: async () => ({ client_id: 'cli_example', client_secret: secret })
+    })
+    const host = mockHost({ results: {
+      'secrets.protection': { status },
+      'secrets.set': () => { throw new Error('unsafe detail ' + secret) }
+    } })
+    const worker = await mountWorker(main, { host })
+    try {
+      const manual = await worker.request('secret.set', { value: secret }) as ActionResult
+      const start = await worker.request('qr.start', { domain: 'feishu' })
+      await waitFor(() => worker.posts.some(p => p.event === 'qr.update' &&
+        (p.payload as { status: string }).status === 'error'))
+      const expected = status === 'unavailable' ? /系统密钥库不可用/ : /请检查系统密钥库/
+      assert.equal(manual.ok, false)
+      assert.match(manual.error!, expected)
+      assert.match(JSON.stringify(worker.posts), expected)
+      assert.equal(host.callsOf('secrets.set').length, status === 'unavailable' ? 0 : 2)
+      assert.doesNotMatch(JSON.stringify([manual, start, worker.posts, worker.logs,
+        host.callsOf('statusBar.update'), await worker.request('status.get')]), /unsafe detail|synthetic/)
+      assert.equal(host.data().secrets.appSecret, undefined)
+    } finally {
+      await worker.deactivate()
+      main.resetQrRuntimeOverrides()
+    }
   }
 })
 
