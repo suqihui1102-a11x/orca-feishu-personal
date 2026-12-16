@@ -118,8 +118,8 @@ class FeishuBridgeRuntime {
   private botClient?: Client
   private outbound?: LarkChannel
   private poller?: UserPollSource
-  private pollerState: StatusView['pollerState'] = 'off'
-  private pollerError: string | null = null
+  private pollError: string | null = null
+  private userReplyError: string | null = null
   private pollerConfig = ''
   private identityVersion = 0
   private connectChain: Promise<ActionResult> = Promise.resolve({ ok: true })
@@ -438,8 +438,8 @@ class FeishuBridgeRuntime {
     this.poller?.stop()
     this.poller = undefined
     this.pollerConfig = ''
-    this.pollerState = 'off'
-    this.pollerError = null
+    this.pollError = null
+    this.userReplyError = null
   }
 
   private ensureBridge(): Bridge {
@@ -460,12 +460,17 @@ class FeishuBridgeRuntime {
         await outbound().removeReaction(messageId, reactionId)
       }
     }
+    const version = this.identityVersion
     this.bridge = new Bridge({
       gateway: this.cli,
       botClient: () => this.botClient,
       userCli: this.userCli,
       userReferences: new ReferenceExpander(this.userCli),
-      onUserError: error => this.setPollStatus(error),
+      onUserError: error => {
+        if (this.poller && version === this.identityVersion && (error || this.userReplyError)) {
+          this.setPollStatus(error, 'reply')
+        }
+      },
       channel: port,
       mappings: this.mappings,
       getConfig: () => this.config,
@@ -479,16 +484,24 @@ class FeishuBridgeRuntime {
     return this.bridge
   }
 
+  private get pollerError() {
+    return this.pollError ?? this.userReplyError
+  }
+
+  private get pollerState(): StatusView['pollerState'] {
+    return this.pollerError ? 'error' : this.poller ? 'running' : 'off'
+  }
+
   private pollSummary() {
     return 'User Poller ' + this.pollerState + (this.pollerError ? ' · ' + this.pollerError : '')
   }
 
-  private setPollStatus(error: string | null) {
-    this.pollerState = error ? 'error' : this.poller ? 'running' : 'off'
-    if (error) {
-      this.pollerError = this.redactSecrets(sanitizeCliText(error, 120))
-      this.log(this.pollSummary())
-    }
+  private setPollStatus(error: string | null, source: 'poll' | 'reply' = 'poll') {
+    // 只读轮询成功不能证明本人发送权限已恢复。
+    const reason = error ? sanitizeCliText(this.redactSecrets(error), 120) : null
+    if (source === 'reply') this.userReplyError = reason
+    else this.pollError = reason
+    if (reason) this.log(this.pollSummary())
     this.postStatus()
     void this.applyStatusBar()
   }
@@ -501,7 +514,7 @@ class FeishuBridgeRuntime {
     this.pollerConfig = key
     this.poller?.stop()
     this.poller = undefined
-    this.pollerError = null
+    this.userReplyError = null
     if (!config.personalSelfAtEnabled) return this.setPollStatus(null)
     if (!/^ou_[a-zA-Z0-9_-]+$/.test(config.ownerOpenId) || !config.personalChats.length) {
       return this.setPollStatus('请配置 Owner open_id 和会话白名单')

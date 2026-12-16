@@ -39,7 +39,7 @@ function setup(replyAs: PersonalChatRule['replyAs'] = 'user', storage = memorySt
   const users: { root: string; uuid: string; text: string }[] = []
   const plain: { to: string; input: object }[] = []
   const log: string[] = []
-  const errors: string[] = []
+  const errors: (string | null)[] = []
   const reactions: string[] = []
   const updates: string[] = []
   const options = { text: '收到', failAt: 0, userError: '', timeout: false, creating: 0, maxCreating: 0,
@@ -359,6 +359,8 @@ test('Bot 与本人回执异常时停止分段并释放 pending，只保留有�
         await ctx.turn(mode === 'bot' ? await ws('a1') : personal('a1', '@_user_1 hello'))
         assert.equal(ctx.calls.length + ctx.users.length, 1)
         assert.equal(ctx.plain.length, 0)
+        if (mode === 'user') assert.match(ctx.errors[0]!, /回执/)
+        else assert.deepEqual(ctx.errors, [])
         assert.match(ctx.log.join(' '), /停止发送/)
         assert.deepEqual(await storage.get('messageState'), {
           inbox: ['a1'], pending: [], outbox: field === 'thread_id' ? ['om_sent'] : []
@@ -588,9 +590,12 @@ test('missing_scope 同时写日志和状态，不切换身份、不重复投递
   ctx.options.userError = 'missing_scope'
   await ctx.turn(personal('om_a', '@_user_1 hi'))
   assert.equal(ctx.users.length, 1)
-  assert.match(ctx.errors[0], /missing_scope im:message.send_as_user/)
+  assert.match(ctx.errors[0]!, /missing_scope im:message.send_as_user/)
   assert.match(ctx.log.join(' '), /missing_scope/)
   assert.equal(ctx.calls.length + ctx.plain.length, 0)
+  ctx.options.userError = ''
+  await ctx.turn(personal('om_b', '@_user_1 hi'))
+  assert.deepEqual(ctx.errors, ['missing_scope im:message.send_as_user', null])
 })
 
 test('重启后 inbox/outbox 仍去重，pending 期间延后同话题，回执后恢复', async () => {

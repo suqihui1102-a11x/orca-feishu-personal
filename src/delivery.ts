@@ -21,7 +21,7 @@ export interface DeliveryPorts {
   getConfig: () => BridgeConfig
   botClient?: () => BotClient | undefined
   userCli?: Pick<LarkCli, 'reply'>
-  onUserError?: (error: string) => void
+  onUserError?: (error: string | null) => void
 }
 
 export function neutralizeMentions(text: string): string {
@@ -39,6 +39,7 @@ export class Delivery {
     const uuid = createHash('sha256').update(JSON.stringify([key, item.messageId, part])).digest('hex').slice(0, 32)
     const text = neutralizeMentions('text' in input ? input.text : 'markdown' in input ? input.markdown : '')
     await mappings.messages.begin(key, uuid, this.now())
+    let sendingAsUser = false
     let chunks: string[] = []
     let receipt: { messageId?: string; threadId?: string } = {}
     try {
@@ -49,16 +50,10 @@ export class Delivery {
         const root = session.rootMessageId
         if (!root) throw new Error('缺少话题根消息')
         if (session.replyAs === 'user') {
+          sendingAsUser = true
           if (!this.ports.userCli || 'card' in input) throw new Error('本人话题发送不可用')
-          try {
-            receipt = await this.ports.userCli.reply(root, uuid,
-              '[Orca · ' + neutralizeMentions(session.botName) + ']\n\n' + text)
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : '本人话题回复失败'
-            this.ports.onUserError?.(/^missing_scope\s*$/.test(reason)
-              ? 'missing_scope im:message.send_as_user' : reason)
-            throw error
-          }
+          receipt = await this.ports.userCli.reply(root, uuid,
+            '[Orca · ' + neutralizeMentions(session.botName) + ']\n\n' + text)
         } else {
           const client = this.ports.botClient?.()
           if (!client) throw new Error('Bot 客户端未配置')
@@ -82,6 +77,7 @@ export class Delivery {
           await mappings.threads.save(session, { threadId: receipt.threadId })
           session.threadId = receipt.threadId
         }
+        if (sendingAsUser) this.ports.onUserError?.(null)
       } else {
         const payload = 'card' in input ? input : 'markdown' in input ? { markdown: text } : { text }
         const result = await channel.send(target.chatId, payload,
@@ -93,6 +89,13 @@ export class Delivery {
         }
       }
       return receipt
+    } catch (error) {
+      if (sendingAsUser) {
+        const reason = error instanceof Error ? error.message : '本人话题回复失败'
+        this.ports.onUserError?.(/^missing_scope\s*$/.test(reason)
+          ? 'missing_scope im:message.send_as_user' : reason)
+      }
+      throw error
     } finally {
       try {
         // 话题 ID 异常时请求也可能已成功，保留有效的消息 ID 防止回声。

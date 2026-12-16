@@ -108252,6 +108252,7 @@ var Delivery = class {
     const uuid = createHash2("sha256").update(JSON.stringify([key, item.messageId, part])).digest("hex").slice(0, 32);
     const text = neutralizeMentions("text" in input ? input.text : "markdown" in input ? input.markdown : "");
     await mappings.messages.begin(key, uuid, this.now());
+    let sendingAsUser = false;
     let chunks = [];
     let receipt = {};
     try {
@@ -108261,18 +108262,13 @@ var Delivery = class {
         const root = session.rootMessageId;
         if (!root) throw new Error("\u7F3A\u5C11\u8BDD\u9898\u6839\u6D88\u606F");
         if (session.replyAs === "user") {
+          sendingAsUser = true;
           if (!this.ports.userCli || "card" in input) throw new Error("\u672C\u4EBA\u8BDD\u9898\u53D1\u9001\u4E0D\u53EF\u7528");
-          try {
-            receipt = await this.ports.userCli.reply(
-              root,
-              uuid,
-              "[Orca \xB7 " + neutralizeMentions(session.botName) + "]\n\n" + text
-            );
-          } catch (error2) {
-            const reason = error2 instanceof Error ? error2.message : "\u672C\u4EBA\u8BDD\u9898\u56DE\u590D\u5931\u8D25";
-            this.ports.onUserError?.(/^missing_scope\s*$/.test(reason) ? "missing_scope im:message.send_as_user" : reason);
-            throw error2;
-          }
+          receipt = await this.ports.userCli.reply(
+            root,
+            uuid,
+            "[Orca \xB7 " + neutralizeMentions(session.botName) + "]\n\n" + text
+          );
         } else {
           const client = this.ports.botClient?.();
           if (!client) throw new Error("Bot \u5BA2\u6237\u7AEF\u672A\u914D\u7F6E");
@@ -108295,6 +108291,7 @@ var Delivery = class {
           await mappings.threads.save(session, { threadId: receipt.threadId });
           session.threadId = receipt.threadId;
         }
+        if (sendingAsUser) this.ports.onUserError?.(null);
       } else {
         const payload = "card" in input ? input : "markdown" in input ? { markdown: text } : { text };
         const result = await channel.send(
@@ -108308,6 +108305,12 @@ var Delivery = class {
         }
       }
       return receipt;
+    } catch (error) {
+      if (sendingAsUser) {
+        const reason = error instanceof Error ? error.message : "\u672C\u4EBA\u8BDD\u9898\u56DE\u590D\u5931\u8D25";
+        this.ports.onUserError?.(/^missing_scope\s*$/.test(reason) ? "missing_scope im:message.send_as_user" : reason);
+      }
+      throw error;
     } finally {
       try {
         await mappings.messages.finish(uuid, validRouteId(receipt.messageId) ? receipt.messageId : void 0, chunks);
@@ -111399,8 +111402,8 @@ var FeishuBridgeRuntime = class {
   botClient;
   outbound;
   poller;
-  pollerState = "off";
-  pollerError = null;
+  pollError = null;
+  userReplyError = null;
   pollerConfig = "";
   identityVersion = 0;
   connectChain = Promise.resolve({ ok: true });
@@ -111673,8 +111676,8 @@ var FeishuBridgeRuntime = class {
     this.poller?.stop();
     this.poller = void 0;
     this.pollerConfig = "";
-    this.pollerState = "off";
-    this.pollerError = null;
+    this.pollError = null;
+    this.userReplyError = null;
   }
   ensureBridge() {
     if (this.bridge) return this.bridge;
@@ -111694,12 +111697,17 @@ var FeishuBridgeRuntime = class {
         await outbound().removeReaction(messageId, reactionId);
       }
     };
+    const version = this.identityVersion;
     this.bridge = new Bridge({
       gateway: this.cli,
       botClient: () => this.botClient,
       userCli: this.userCli,
       userReferences: new ReferenceExpander(this.userCli),
-      onUserError: (error) => this.setPollStatus(error),
+      onUserError: (error) => {
+        if (this.poller && version === this.identityVersion && (error || this.userReplyError)) {
+          this.setPollStatus(error, "reply");
+        }
+      },
       channel: port,
       mappings: this.mappings,
       getConfig: () => this.config,
@@ -111712,15 +111720,20 @@ var FeishuBridgeRuntime = class {
     });
     return this.bridge;
   }
+  get pollerError() {
+    return this.pollError ?? this.userReplyError;
+  }
+  get pollerState() {
+    return this.pollerError ? "error" : this.poller ? "running" : "off";
+  }
   pollSummary() {
     return "User Poller " + this.pollerState + (this.pollerError ? " \xB7 " + this.pollerError : "");
   }
-  setPollStatus(error) {
-    this.pollerState = error ? "error" : this.poller ? "running" : "off";
-    if (error) {
-      this.pollerError = this.redactSecrets(sanitizeCliText(error, 120));
-      this.log(this.pollSummary());
-    }
+  setPollStatus(error, source = "poll") {
+    const reason = error ? sanitizeCliText(this.redactSecrets(error), 120) : null;
+    if (source === "reply") this.userReplyError = reason;
+    else this.pollError = reason;
+    if (reason) this.log(this.pollSummary());
     this.postStatus();
     void this.applyStatusBar();
   }
@@ -111737,7 +111750,7 @@ var FeishuBridgeRuntime = class {
     this.pollerConfig = key;
     this.poller?.stop();
     this.poller = void 0;
-    this.pollerError = null;
+    this.userReplyError = null;
     if (!config.personalSelfAtEnabled) return this.setPollStatus(null);
     if (!/^ou_[a-zA-Z0-9_-]+$/.test(config.ownerOpenId) || !config.personalChats.length) {
       return this.setPollStatus("\u8BF7\u914D\u7F6E Owner open_id \u548C\u4F1A\u8BDD\u767D\u540D\u5355");

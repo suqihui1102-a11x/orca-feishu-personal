@@ -141,6 +141,9 @@ test('轮询首次无历史、重叠 90 秒、重启最多回补 5 分钟，空�
   assert.equal(await restarted.poll(), 30_000)
   assert.equal(await restarted.poll(), 60_000)
   assert.equal(errors.at(-1), 'rate_limit')
+  throttled = false
+  assert.equal(await restarted.poll(), 25_000)
+  assert.equal(errors.at(-1), null)
 })
 
 test('CLI 解码和首次 seed 拒绝非法路由 ID，缺少可选字段的行仍可入库', async () => {
