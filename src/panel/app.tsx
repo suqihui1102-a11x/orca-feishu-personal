@@ -187,31 +187,36 @@ export function App(): JSX.Element {
     [commitConfig, commitDraft]
   )
 
-  useEffect(() => {
-    let mounted = true
-    void (async () => {
-      try {
-        const [configView, statusView] = await Promise.all([
-          request('config.get'),
-          request('status.get')
-        ])
-        if (!mounted) return
-        resetFromServer(configView)
-        setStatus(statusView)
-        setView(configView.personalSelfAtEnabled ? 'settings' : decideView(configView))
-        setAuthMethod(configView.appId.trim() ? '已配置' : '未配置')
-        setLoading(false)
-        await refreshBots(false)
-      } catch (error) {
-        if (!mounted) return
-        setLoadError(describeError(error))
-        setLoading(false)
-      }
-    })()
-    return () => {
-      mounted = false
+  const mounted = useRef(false)
+  const loadInitial = useCallback(async () => {
+    setLoadError(null)
+    setLoading(true)
+    try {
+      const [configView, statusView] = await Promise.all([
+        request('config.get'),
+        request('status.get')
+      ])
+      if (!mounted.current) return
+      resetFromServer(configView)
+      setStatus(statusView)
+      setView(configView.personalSelfAtEnabled ? 'settings' : decideView(configView))
+      setAuthMethod(configView.appId.trim() ? '已配置' : '未配置')
+      setLoading(false)
+      await refreshBots(false)
+    } catch (error) {
+      if (!mounted.current) return
+      setLoadError(describeError(error))
+      setLoading(false)
     }
   }, [resetFromServer, refreshBots])
+
+  useEffect(() => {
+    mounted.current = true
+    void loadInitial()
+    return () => {
+      mounted.current = false
+    }
+  }, [loadInitial])
 
   useEffect(() => {
     const frame = frameApi()
@@ -398,13 +403,16 @@ export function App(): JSX.Element {
           const newer = dirtyPersonalFields(draftRef.current, clicked)
           commitDraft({ ...draftRef.current, ...personalFields(configRef.current), ...newer })
         },
-        onFailure: (message) => setSettingsError(message)
+        onFailure: (message) => {
+          setSettingsError(message)
+          showToast(message, 'danger')
+        }
       }
     ).finally(() => {
       savingTextRef.current = false
       setSavingText(false)
     })
-  }, [commitDraft, enqueueSave])
+  }, [commitDraft, enqueueSave, showToast])
 
   const revertText = useCallback((): void => {
     commitDraft(revertTextDraft(draftRef.current, configRef.current))
@@ -722,7 +730,10 @@ export function App(): JSX.Element {
             <Skeleton width="82%" height="120px" />
           </div>
         ) : loadError ? (
-          <Alert>{loadError}</Alert>
+          <div class="stack">
+            <Alert>{loadError}</Alert>
+            <button type="button" class="btn" onClick={() => void loadInitial()}>重试</button>
+          </div>
         ) : view === 'setup' ? (
           <Setup
             config={config}
