@@ -16,7 +16,7 @@
   <a href="https://github.com/suqihui1102-a11x/orca-feishu-personal/actions/workflows/security.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/suqihui1102-a11x/orca-feishu-personal/security.yml?branch=main&style=flat-square&label=Security&color=38bdf8" alt="Security Status" />
   </a>
-  <img src="https://img.shields.io/badge/version-v0.4.2-0ea5e9?style=flat-square" alt="Version v0.4.2" />
+  <img src="https://img.shields.io/badge/version-v0.4.3-0ea5e9?style=flat-square" alt="Version v0.4.3" />
   <img src="https://img.shields.io/badge/Orca-%3E%3D1.4.248-1e293b?style=flat-square" alt="Orca >=1.4.248" />
   <img src="https://img.shields.io/badge/capabilities-secrets%3Aown%20%7C%20storage%3Aown-14b8a6?style=flat-square" alt="Minimal Capabilities" />
   <a href="LICENSE">
