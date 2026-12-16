@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import type { PersonalChatRule } from './config'
-import type { IncomingMessage } from './incoming'
+import { validRoute, type IncomingMessage } from './incoming'
 import type { RawReferenceItem } from './reference'
 
 interface CliMessage {
@@ -80,7 +80,8 @@ function timestamp(value: number | string): { ms: number; minuteOnly: boolean } 
 export class LarkCli {
   constructor(private readonly run: RunCli = execute) {}
 
-  async list(rule: PersonalChatRule, since: number, thread?: string): Promise<IncomingMessage[]> {
+  async list(rule: PersonalChatRule, since: number, thread?: string,
+    logDrop?: (reason: 'invalid_route') => void): Promise<IncomingMessage[]> {
     const args = thread
       ? ['+threads-messages-list', '--as', 'user', '--thread', thread, '--order', 'desc', '--page-size', '30']
       : ['+chat-messages-list', '--as', 'user', '--chat-id', rule.chatId, '--start',
@@ -101,8 +102,12 @@ export class LarkCli {
       let reachedStart = false
       const upperCap = Math.max(Date.now(), since)
       for (const row of data.messages) {
+        if (!validRoute(row?.message_id, row?.root_id, row?.thread_id)) {
+          logDrop?.('invalid_route')
+          continue
+        }
         const parsed = timestamp(row.create_time)
-        if (!Number.isFinite(parsed.ms) || row.deleted || !row.message_id ||
+        if (!Number.isFinite(parsed.ms) || row.deleted ||
             (row.chat_id && row.chat_id !== rule.chatId)) continue
         const upper = parsed.minuteOnly ? parsed.ms + 59_999 : parsed.ms
         if (upper < since) {

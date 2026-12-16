@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ChannelPort, ReplyTarget } from './bridge'
 import type { BridgeConfig } from './config'
 import type { MappingStore } from './mapping'
-import type { IncomingMessage } from './incoming'
+import { validRouteId, type IncomingMessage } from './incoming'
 import type { LarkCli } from './lark-cli'
 import { threadKey } from './thread-session'
 
@@ -75,6 +75,10 @@ export class Delivery {
           }
           receipt = { messageId: result.data.message_id, threadId: result.data.thread_id }
         }
+        if (!validRouteId(receipt.messageId) ||
+            (receipt.threadId !== undefined && !validRouteId(receipt.threadId))) {
+          throw new Error('话题回执 ID 无效，已停止发送')
+        }
         if (receipt.threadId && receipt.threadId !== session.threadId) {
           if (session.threadId) throw new Error('话题回执与绑定不一致，已停止发送')
           await mappings.threads.save(session, { threadId: receipt.threadId })
@@ -85,15 +89,16 @@ export class Delivery {
         const result = await channel.send(target.chatId, payload,
           target.replyTo ? { replyTo: target.replyTo } : undefined)
         if (result && typeof result === 'object' && 'messageId' in result &&
-            typeof result.messageId === 'string') receipt.messageId = result.messageId
+            validRouteId(result.messageId)) receipt.messageId = result.messageId
         if (result && typeof result === 'object' && 'chunkIds' in result && Array.isArray(result.chunkIds)) {
-          chunks = result.chunkIds.filter(id => typeof id === 'string')
+          chunks = result.chunkIds.filter(validRouteId)
         }
       }
       return receipt
     } finally {
       try {
-        await mappings.messages.finish(uuid, receipt.messageId, chunks)
+        // 话题 ID 异常时请求也可能已成功，保留有效的消息 ID 防止回声。
+        await mappings.messages.finish(uuid, validRouteId(receipt.messageId) ? receipt.messageId : undefined, chunks)
       } catch (error) {
         // 本地写入失败不能触发二次发送，也不能覆盖飞书返回的错误。
         this.ports.log('保存投递回执失败：' + (error instanceof Error ? error.message : '存储异常'))

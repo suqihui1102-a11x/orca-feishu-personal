@@ -189,6 +189,10 @@ orca plugin dev reload . --approve <fingerprint>
 
 在「访问控制」将群回复模式设为 **`话题回复 (thread)`**，或经个人自 `@` 建聊时，每条新根消息都会创建独立的 Orca 会话。
 
+话题模式下，缺少 `thread_id` 时按 `root_id` 查找绑定；只有 `thread_id` 时可反查原根。未命中绑定时，以 `root_id` 或当前 `message_id`（缺少根时）为回复目标。显式根与话题绑定冲突时拒绝处理，不借用同群最近的话题。Bot 每段均以根消息 ID 加 `reply_in_thread: true` 回复，失败即停止。
+
+首次只收到未知的 `thread_id` 时，会把当前 `message_id` 绑定为根；只要绑定仍在，后续携带不同显式根的消息就会被拒绝，即使群回复模式已切换。`/new` 只重置该话题的 Orca 会话，不会迁移绑定的根消息。
+
 ### 内置命令速查
 
 | 命令格式 | 作用范围与效果 |

@@ -143,7 +143,83 @@ test('轮询首次无历史、重叠 90 秒、重启最多回补 5 分钟，空�
   assert.equal(errors.at(-1), 'rate_limit')
 })
 
-test('轮询并发最多两路，只取白名单内最近 24 小时的 20 个活跃话题', async () => {
+test('CLI 解码和首次 seed 拒绝非法路由 ID，缺少可选字段的行仍可入库', async () => {
+  const now = Date.now()
+  const good = { message_id: 'ok', create_time: now, msg_type: 'text' }
+  const invalid = ['message_id', 'root_id', 'thread_id'].flatMap(field =>
+    [0, false, {}, 17, '', ' \t '].map(value => ({ ...good, [field]: value })))
+  const cli = new LarkCli(async () => decodeCli(JSON.stringify({
+    ok: true, identity: 'user', data: { messages: [...invalid, good] }
+  }), false))
+  assert.deepEqual((await cli.list(rule, now)).map(m => m.messageId), ['ok'])
+  const storage = memoryStorage()
+  const store = new MappingStore(storage)
+  const drops: string[] = []
+  const poller = new UserPollSource({
+    config, storage, threads: store.threads, cli, now: () => now, botOpenId: () => undefined,
+    status: error => assert.equal(error, null), accept: async () => assert.fail(),
+    logDrop: reason => drops.push(reason), seed: ids => store.messages.seed(ids)
+  })
+  await poller.poll()
+  assert.deepEqual(await storage.get('messageState'), { inbox: ['ok'], outbox: [], pending: [] })
+  assert.deepEqual(drops, invalid.map(() => 'invalid_route'))
+})
+
+test('轮询在 seed 和话题补全前校验 ID，拒绝日志只有分类，保留合法缺字段消息', async () => {
+  const now = Date.now()
+  const storage = memoryStorage()
+  const store = new MappingStore(storage)
+  await store.threads.save({
+    appId: config.appId, chatId: rule.chatId, createdAt: now, lastActiveAt: now,
+    ownerId: owner, personal: true, status: 'active', rootMessageId: 'om_a',
+    threadId: 'omt_a', orcaChatId: 'chat-a', botName: 'Bot', replyAs: 'user'
+  })
+  const accepted: string[] = []
+  const drops: string[] = []
+  const poller = new UserPollSource({
+    config, storage, threads: store.threads, now: () => now, botOpenId: () => undefined,
+    status: error => assert.equal(error, null), logDrop: reason => drops.push(reason),
+    seed: ids => store.messages.seed(ids),
+    cli: { async list(_, __, thread) {
+      const good = { ...row, createTime: now }
+      if (!thread) return [{ ...good, messageId: 17 as unknown as string }, good]
+      return [{ ...good, rootId: 0 as unknown as string }, { ...good, threadId: false as unknown as string },
+        { ...good, threadId: 'omt_other' }, { ...good, messageId: 'rejected' }, good]
+    } },
+    accept: async m => {
+      if (m.messageId === 'rejected') return { allowed: false, reason: 'invalid_route' }
+      accepted.push(m.rootId + '/' + m.threadId)
+      return { allowed: true }
+    }
+  })
+  await poller.poll()
+  assert.deepEqual(await storage.get('messageState'), { inbox: [row.messageId], outbox: [], pending: [] })
+  assert.deepEqual(accepted, ['om_a/omt_a'])
+  assert.deepEqual(drops, ['invalid_route', 'invalid_route', 'invalid_route', 'route_conflict', 'invalid_route'])
+})
+
+test('轮询不吞掉 accept 的存储错误或限流，即使错误文本与绑定冲突相同', async () => {
+  for (const reason of ['查询时话题与根消息绑定冲突，已拒绝处理', 'rate_limit']) {
+    const storage = memoryStorage()
+    const start = Date.now()
+    let now = start
+    const errors: (string | null)[] = []
+    const poller = new UserPollSource({
+      config, storage, threads: new MappingStore(storage).threads, now: () => now, botOpenId: () => undefined,
+      status: error => errors.push(error), seed: async () => {},
+      cli: { async list() { return [{ ...row, createTime: now }] } },
+      accept: async () => { throw new Error(reason) }
+    })
+    await poller.poll()
+    now += 8000
+    assert.equal(await poller.poll(), reason === 'rate_limit' ? 30_000 : 8000)
+    assert.deepEqual(errors, [null, reason])
+    assert.deepEqual(Object.values(await storage.get('personalCursors') as Record<string, unknown>),
+      [{ start, at: start }])
+  }
+})
+
+test('轮询并发最多两路，只取白名单内最近 24 小时的 20 个活跃话题，跳过根冲突消息', async () => {
   const storage = memoryStorage()
   const { threads } = new MappingStore(storage)
   const now = Date.now()
@@ -160,18 +236,24 @@ test('轮询并发最多两路，只取白名单内最近 24 小时的 20 个活
   let current = 0
   let max = 0
   const accepted: string[] = []
+  const drops: string[] = []
   const poller = new UserPollSource({
     config, storage, threads, now: () => now, botOpenId: () => undefined, status: () => {},
+    logDrop: reason => drops.push(reason),
     accept: async m => { accepted.push(m.rootId!); return { allowed: true } },
     cli: { async list(_, __, thread) {
       max = Math.max(max, ++current)
       await new Promise(resolve => setImmediate(resolve))
       current--
-      return thread ? [{ ...row, createTime: now, threadId: thread }] : []
+      return thread ? [
+        { ...row, createTime: now, rootId: 'om_conflict', messageId: 'om_wrong_root' },
+        { ...row, createTime: now, threadId: thread }
+      ] : []
     } }
   })
   await poller.poll()
   assert.equal(max, 2)
+  assert.deepEqual(drops, Array(20).fill('route_conflict'))
   assert.deepEqual(accepted, Array.from({ length: 20 }, (_, i) => 'om_' + (i + 2)))
 })
 

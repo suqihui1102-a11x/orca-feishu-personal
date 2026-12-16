@@ -1,9 +1,9 @@
 import { STORAGE_KEYS, type BridgeConfig, type PersonalChatRule } from './config'
-import type { IncomingMessage } from './incoming'
+import { validRoute, type IncomingMessage } from './incoming'
 import type { LarkCli } from './lark-cli'
 import type { JsonStorage } from './mapping'
 import type { Decision } from './policy'
-import type { ThreadSession, ThreadSessions } from './thread-session'
+import { RouteConflictError, type ThreadSession, type ThreadSessions } from './thread-session'
 
 interface PollOptions {
   config: BridgeConfig
@@ -12,6 +12,7 @@ interface PollOptions {
   cli: Pick<LarkCli, 'list'>
   accept: (message: IncomingMessage) => Promise<Decision>
   seed?: (ids: string[]) => Promise<void>
+  logDrop?: (reason: 'invalid_route' | 'route_conflict') => void
   status: (error: string | null) => void
   botOpenId: () => string | undefined
   now?: () => number
@@ -81,10 +82,10 @@ export class UserPollSource {
         if (isFirst && this.options.seed) {
           const seed = this.options.seed
           jobs.push(async () => {
-            const initial = await this.options.cli.list(rule, now - 120_000)
+            const initial = await this.options.cli.list(rule, now - 120_000, undefined, this.options.logDrop)
             if (this.stopped) return
             // 分钟级记录以首次列表中的同分钟 ID 去重，精确时间不能越过启动边界。
-            await seed(initial.filter(m => (m.minuteStart ?? m.createTime ?? Infinity) <= now)
+            await seed(initial.filter(m => this.validRow(m) && (m.minuteStart ?? m.createTime ?? Infinity) <= now)
               .map(m => m.messageId))
             if (this.stopped) return
             cursors[key] = cursor
@@ -120,18 +121,28 @@ export class UserPollSource {
     return Math.max(interval, this.backoff, this.idle >= 3 ? 25_000 : 0)
   }
 
+  private validRow(message: IncomingMessage) {
+    if (validRoute(message.messageId, message.rootId, message.threadId)) return true
+    this.options.logDrop?.('invalid_route')
+    return false
+  }
+
   private async read(rule: PersonalChatRule, since: number, session?: ThreadSession) {
-    const { cli, accept, botOpenId, config } = this.options
-    const messages = await cli.list(rule, since, session?.threadId || session?.rootMessageId)
+    const { cli, accept, botOpenId, config, logDrop } = this.options
+    const messages = await cli.list(rule, since, session?.threadId || session?.rootMessageId, logDrop)
     let pending = false
     let active = false
     for (const message of messages) {
       if (this.stopped) break
-      if (message.senderId !== config.ownerOpenId || message.senderType !== 'user' ||
+      if (!this.validRow(message) || message.senderId !== config.ownerOpenId || message.senderType !== 'user' ||
           !message.createTime || message.createTime < since) continue
       if (session) {
-        if (message.messageId === session.rootMessageId ||
-            (message.threadId && session.threadId && message.threadId !== session.threadId)) continue
+        if (message.messageId === session.rootMessageId) continue
+        if ((message.rootId && message.rootId !== session.rootMessageId) ||
+            (message.threadId && session.threadId && message.threadId !== session.threadId)) {
+          logDrop?.('route_conflict')
+          continue
+        }
         message.rootId = session.rootMessageId
         message.threadId ||= session.threadId
       }
@@ -139,10 +150,19 @@ export class UserPollSource {
       const mention = bot && message.mentions?.find(m => m.openId === bot)
       if (mention) mention.isBot = true
       message.mentionedBot = !!mention
-      const decision = await accept(message)
+      let decision: Decision
+      try {
+        decision = await accept(message)
+      } catch (error) {
+        // 只跳过确定的绑定冲突。存储或限流异常仍由整批任务处理。
+        if (!(error instanceof RouteConflictError)) throw error
+        logDrop?.('route_conflict')
+        continue
+      }
       if (this.stopped) break
       if (decision.allowed) active = true
       else if (decision.reason === 'pending') pending = true
+      else if (decision.reason === 'invalid_route') logDrop?.(decision.reason)
     }
     return { active, pending }
   }
