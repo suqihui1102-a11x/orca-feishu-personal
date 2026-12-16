@@ -111293,7 +111293,7 @@ function installSystemCaTrust(api) {
 
 // src/main.ts
 var STATUS_BAR_ID = "feishu-personal";
-var STATUS_BAR_ICON = "bot";
+var STATUS_BAR_ICON = "link";
 var STATUS_BAR = {
   disconnected: { text: "Feishu \u672A\u8FDE\u63A5", tone: "neutral" },
   connecting: { text: "Feishu \u8FDE\u63A5\u4E2D", tone: "accent" },

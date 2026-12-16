@@ -51,7 +51,7 @@ import type {
 } from './protocol'
 
 const STATUS_BAR_ID = 'feishu-personal'
-const STATUS_BAR_ICON = 'bot' as const
+const STATUS_BAR_ICON = 'link' as const
 
 const STATUS_BAR: Record<ConnectionState, { text: string; tone: 'neutral' | 'accent' | 'success' | 'danger' }> = {
   disconnected: { text: 'Feishu 未连接', tone: 'neutral' },
