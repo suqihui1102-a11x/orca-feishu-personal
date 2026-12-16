@@ -972,9 +972,21 @@ ${value}` : value;
     if (days < 30) return `${days} \u5929\u524D`;
     return new Date(at).toLocaleDateString();
   }
+  var POLLER_LABEL = {
+    running: "\u8FD0\u884C\u4E2D",
+    error: "\u5F02\u5E38",
+    off: "\u5DF2\u5173\u95ED"
+  };
+  var POLLER_TONE = {
+    running: "success",
+    error: "danger",
+    off: "neutral"
+  };
   function Settings(props) {
     const { config, status, draft, textDirty, busy } = props;
     const state = status?.state ?? "disconnected";
+    const pollerState = status?.pollerState ?? "off";
+    const showPoller = config.personalSelfAtEnabled || pollerState !== "off";
     const connected = state === "connected" || state === "connecting";
     const missingCredentials = !config.appId.trim() || !config.hasSecret;
     const dmCount = parseIdLines(draft.dmAllowlist).length;
@@ -983,16 +995,16 @@ ${value}` : value;
     return /* @__PURE__ */ u3("div", { class: "stack", children: [
       /* @__PURE__ */ u3("section", { class: "card hero-card", children: [
         /* @__PURE__ */ u3("div", { class: "hero-head", children: [
-          /* @__PURE__ */ u3("div", { class: "hero-head-text", children: [
-            /* @__PURE__ */ u3("div", { class: "hero-title-row", children: [
-              /* @__PURE__ */ u3("h1", { class: "hero-title", children: "Feishu Bridge Personal" }),
-              /* @__PURE__ */ u3(StatusPill, { tone: CONNECTION_TONE[state], dot: true, children: [
-                "Bot WS \xB7 ",
-                CONNECTION_LABEL[state]
-              ] }),
-              textDirty ? /* @__PURE__ */ u3("span", { class: "badge badge-warn", children: "\u672A\u4FDD\u5B58" }) : null
+          /* @__PURE__ */ u3("div", { class: "hero-status-row", children: [
+            /* @__PURE__ */ u3(StatusPill, { tone: CONNECTION_TONE[state], dot: true, children: [
+              "Bot WS \xB7 ",
+              CONNECTION_LABEL[state]
             ] }),
-            /* @__PURE__ */ u3("p", { class: "hero-sub", children: "Feishu / Lark \u6D88\u606F\u63A5\u5165 Orca Bot\u3002\u51ED\u636E\u53EA\u4FDD\u5B58\u5728\u672C\u673A\u3002" })
+            showPoller ? /* @__PURE__ */ u3(StatusPill, { tone: POLLER_TONE[pollerState], dot: true, children: [
+              "User Poller \xB7 ",
+              POLLER_LABEL[pollerState]
+            ] }) : null,
+            textDirty ? /* @__PURE__ */ u3("span", { class: "badge badge-warn", children: "\u672A\u4FDD\u5B58" }) : null
           ] }),
           /* @__PURE__ */ u3("div", { class: "hero-actions", children: [
             /* @__PURE__ */ u3(
@@ -1460,9 +1472,9 @@ ${value}` : value;
         {
           title: "\u4E2A\u4EBA\u81EA @\uFF08lark-cli\uFF09",
           description: "\u4EC5\u5904\u7406\u767D\u540D\u5355\u4F1A\u8BDD\u4E2D\u672C\u4EBA\u53D1\u51FA\u7684\u6D88\u606F\u3002\u4FDD\u5B58\u540E\u751F\u6548\u3002",
-          actions: /* @__PURE__ */ u3(StatusPill, { dot: true, tone: state === "running" ? "success" : state === "error" ? "danger" : "neutral", children: [
+          actions: /* @__PURE__ */ u3(StatusPill, { dot: true, tone: POLLER_TONE[state], children: [
             "User Poller \xB7 ",
-            { running: "\u8FD0\u884C\u4E2D", error: "\u5F02\u5E38", off: "\u5DF2\u5173\u95ED" }[state]
+            POLLER_LABEL[state]
           ] }),
           children: [
             status?.pollerError && /* @__PURE__ */ u3(Alert, { children: [
@@ -1519,74 +1531,93 @@ ${value}` : value;
             followUp: "owner"
           }]), children: "\u6DFB\u52A0\u4F1A\u8BDD" }),
           children: [
-            !rules.length && /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u5217\u8868\u4E3A\u7A7A\uFF0C\u5C1A\u672A\u76D1\u542C\u4EFB\u4F55\u4F1A\u8BDD\u3002" }),
-            rules.map((rule, i3) => /* @__PURE__ */ u3("fieldset", { class: "personal-rule", children: [
-              /* @__PURE__ */ u3("legend", { children: [
-                "\u4F1A\u8BDD ",
-                i3 + 1
-              ] }),
-              /* @__PURE__ */ u3("div", { class: "personal-row", children: [
-                /* @__PURE__ */ u3(
-                  "input",
-                  {
-                    class: "input",
-                    "aria-label": "chat_id",
-                    value: rule.chatId,
-                    placeholder: "oc_group_example",
-                    onInput: (e3) => update(i3, { chatId: e3.currentTarget.value })
-                  }
-                ),
+            !rules.length && /* @__PURE__ */ u3(
+              EmptyState,
+              {
+                title: "\u5C1A\u672A\u76D1\u542C\u4EFB\u4F55\u4F1A\u8BDD",
+                hint: "\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u6DFB\u52A0\u4F1A\u8BDD\u300D\uFF0C\u6309 chat_id \u9010\u6761\u914D\u7F6E\u89E6\u53D1\u4E0E\u56DE\u590D\u65B9\u5F0F\u3002"
+              }
+            ),
+            rules.map((rule, i3) => /* @__PURE__ */ u3("div", { class: "personal-rule", children: [
+              /* @__PURE__ */ u3("div", { class: "personal-rule-head", children: [
+                /* @__PURE__ */ u3("span", { class: "personal-rule-title", children: [
+                  "\u4F1A\u8BDD ",
+                  i3 + 1
+                ] }),
                 /* @__PURE__ */ u3(
                   "button",
                   {
-                    class: "btn btn-sm",
+                    class: "btn btn-sm personal-rule-remove",
                     type: "button",
                     onClick: () => setRules(rules.filter((_2, j3) => i3 !== j3)),
                     children: "\u79FB\u9664"
                   }
                 )
               ] }),
+              /* @__PURE__ */ u3(Field, { label: "\u4F1A\u8BDD chat_id", htmlFor: `personal-chat-${i3}`, children: /* @__PURE__ */ u3(
+                "input",
+                {
+                  id: `personal-chat-${i3}`,
+                  class: "input mono",
+                  "aria-label": "chat_id",
+                  value: rule.chatId,
+                  placeholder: "oc_group_example",
+                  onInput: (e3) => update(i3, { chatId: e3.currentTarget.value })
+                }
+              ) }),
               /* @__PURE__ */ u3("div", { class: "personal-options", children: [
-                /* @__PURE__ */ u3(
-                  "select",
-                  {
-                    class: "select",
-                    "aria-label": "\u4F1A\u8BDD\u7C7B\u578B",
-                    value: rule.chatType,
-                    onChange: (e3) => update(i3, { chatType: e3.currentTarget.value }),
-                    children: [
-                      /* @__PURE__ */ u3("option", { value: "group", children: "\u7FA4\u804A group" }),
-                      /* @__PURE__ */ u3("option", { value: "p2p", children: "\u79C1\u804A p2p" })
-                    ]
-                  }
-                ),
-                /* @__PURE__ */ u3(
-                  "select",
-                  {
-                    class: "select",
-                    "aria-label": "\u56DE\u590D\u8EAB\u4EFD",
-                    value: rule.replyAs,
-                    onChange: (e3) => update(i3, { replyAs: e3.currentTarget.value }),
-                    children: [
-                      /* @__PURE__ */ u3("option", { value: "bot", children: "Bot \u8BDD\u9898" }),
-                      /* @__PURE__ */ u3("option", { value: "owner-dm", children: "\u4EC5\u79C1\u804A\u6211" }),
-                      /* @__PURE__ */ u3("option", { value: "user", children: "\u672C\u4EBA\u8BDD\u9898" })
-                    ]
-                  }
-                ),
-                /* @__PURE__ */ u3(
-                  "select",
-                  {
-                    class: "select",
-                    "aria-label": "\u8BDD\u9898\u7EED\u804A",
-                    value: rule.followUp,
-                    onChange: (e3) => update(i3, { followUp: e3.currentTarget.value }),
-                    children: [
-                      /* @__PURE__ */ u3("option", { value: "owner", children: "\u8BDD\u9898\u5185\u81EA\u52A8\u7EED\u804A" }),
-                      /* @__PURE__ */ u3("option", { value: "explicit", children: "\u6BCF\u6B21\u9700 @" })
-                    ]
-                  }
-                )
+                /* @__PURE__ */ u3(Field, { label: "\u4F1A\u8BDD\u7C7B\u578B", htmlFor: `personal-type-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+                  /* @__PURE__ */ u3(
+                    "select",
+                    {
+                      id: `personal-type-${i3}`,
+                      class: "select",
+                      "aria-label": "\u4F1A\u8BDD\u7C7B\u578B",
+                      value: rule.chatType,
+                      onChange: (e3) => update(i3, { chatType: e3.currentTarget.value }),
+                      children: [
+                        /* @__PURE__ */ u3("option", { value: "group", children: "\u7FA4\u804A group" }),
+                        /* @__PURE__ */ u3("option", { value: "p2p", children: "\u79C1\u804A p2p" })
+                      ]
+                    }
+                  ),
+                  /* @__PURE__ */ u3(Chevron, {})
+                ] }) }),
+                /* @__PURE__ */ u3(Field, { label: "\u56DE\u590D\u8EAB\u4EFD", htmlFor: `personal-reply-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+                  /* @__PURE__ */ u3(
+                    "select",
+                    {
+                      id: `personal-reply-${i3}`,
+                      class: "select",
+                      "aria-label": "\u56DE\u590D\u8EAB\u4EFD",
+                      value: rule.replyAs,
+                      onChange: (e3) => update(i3, { replyAs: e3.currentTarget.value }),
+                      children: [
+                        /* @__PURE__ */ u3("option", { value: "bot", children: "Bot \u8BDD\u9898" }),
+                        /* @__PURE__ */ u3("option", { value: "owner-dm", children: "\u4EC5\u79C1\u804A\u6211" }),
+                        /* @__PURE__ */ u3("option", { value: "user", children: "\u672C\u4EBA\u8BDD\u9898" })
+                      ]
+                    }
+                  ),
+                  /* @__PURE__ */ u3(Chevron, {})
+                ] }) }),
+                /* @__PURE__ */ u3(Field, { label: "\u8BDD\u9898\u7EED\u804A", htmlFor: `personal-followup-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+                  /* @__PURE__ */ u3(
+                    "select",
+                    {
+                      id: `personal-followup-${i3}`,
+                      class: "select",
+                      "aria-label": "\u8BDD\u9898\u7EED\u804A",
+                      value: rule.followUp,
+                      onChange: (e3) => update(i3, { followUp: e3.currentTarget.value }),
+                      children: [
+                        /* @__PURE__ */ u3("option", { value: "owner", children: "\u8BDD\u9898\u5185\u81EA\u52A8\u7EED\u804A" }),
+                        /* @__PURE__ */ u3("option", { value: "explicit", children: "\u6BCF\u6B21\u9700 @" })
+                      ]
+                    }
+                  ),
+                  /* @__PURE__ */ u3(Chevron, {})
+                ] }) })
               ] }),
               rule.chatType === "p2p" && /* @__PURE__ */ u3(Field, { label: "\u79C1\u804A\u524D\u7F00\uFF08\u53EF\u9009\uFF09", htmlFor: `personal-prefix-${i3}`, hint: "\u672B\u5C3E\u7A7A\u683C\u4F1A\u4FDD\u7559\u3002", children: /* @__PURE__ */ u3(
                 "input",
@@ -1688,28 +1719,32 @@ ${value}` : value;
     const session = qr.session;
     return /* @__PURE__ */ u3("div", { class: "stack-sm", children: [
       /* @__PURE__ */ u3("p", { class: "body-text", children: "\u626B\u7801\u540E\u4F1A\u5728\u4F60\u7684\u98DE\u4E66\u79DF\u6237\u91CC\u521B\u5EFA\u4E00\u4E2A\u5E94\u7528\uFF0C\u5E76\u5C1D\u8BD5\u9884\u586B\u6240\u9700\u6743\u9650\u4E0E\u4E8B\u4EF6\u3002App Secret \u53EA\u5199\u5165\u7CFB\u7EDF\u5BC6\u94A5\u5E93\uFF0C\u626B\u7801\u4EBA\u7684 open_id \u4F1A\u81EA\u52A8\u52A0\u5165 DM \u767D\u540D\u5355\u3002" }),
-      /* @__PURE__ */ u3("div", { class: "inline-controls", children: [
-        /* @__PURE__ */ u3(Field, { label: "\u5F00\u653E\u5E73\u53F0", htmlFor: "qr-domain", hint: "\u626B\u7801\u521B\u5EFA\u5230\u54EA\u4E2A\u5F00\u653E\u5E73\u53F0\u3002", children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
-          /* @__PURE__ */ u3(
-            "select",
-            {
-              class: "select",
-              id: "qr-domain",
-              value: qrDomain,
-              disabled: busy || qr.busy || session !== null,
-              onChange: (event) => onQrDomain(event.currentTarget.value === "lark" ? "lark" : "feishu"),
-              children: [
-                /* @__PURE__ */ u3("option", { value: "feishu", children: DOMAIN_LABEL.feishu }),
-                /* @__PURE__ */ u3("option", { value: "lark", children: DOMAIN_LABEL.lark })
-              ]
-            }
-          ),
-          /* @__PURE__ */ u3(Chevron, {})
-        ] }) }),
-        /* @__PURE__ */ u3("div", { class: "inline-action", children: [
-          /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-primary", disabled: busy || qr.busy, onClick: onStartQr, children: qr.busy ? "\u6B63\u5728\u751F\u6210\u2026" : "\u751F\u6210\u6388\u6743\u94FE\u63A5" }),
-          /* @__PURE__ */ u3(StatusPill, { tone: QR_STATUS_TONE[qr.status], children: QR_STATUS_LABEL[qr.status] })
-        ] })
+      /* @__PURE__ */ u3("div", { class: "field", children: [
+        /* @__PURE__ */ u3("label", { class: "field-label", for: "qr-domain", children: "\u5F00\u653E\u5E73\u53F0" }),
+        /* @__PURE__ */ u3("div", { class: "inline-controls", children: [
+          /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+            /* @__PURE__ */ u3(
+              "select",
+              {
+                class: "select",
+                id: "qr-domain",
+                value: qrDomain,
+                disabled: busy || qr.busy || session !== null,
+                onChange: (event) => onQrDomain(event.currentTarget.value === "lark" ? "lark" : "feishu"),
+                children: [
+                  /* @__PURE__ */ u3("option", { value: "feishu", children: DOMAIN_LABEL.feishu }),
+                  /* @__PURE__ */ u3("option", { value: "lark", children: DOMAIN_LABEL.lark })
+                ]
+              }
+            ),
+            /* @__PURE__ */ u3(Chevron, {})
+          ] }),
+          /* @__PURE__ */ u3("div", { class: "inline-action", children: [
+            /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-primary", disabled: busy || qr.busy, onClick: onStartQr, children: qr.busy ? "\u6B63\u5728\u751F\u6210\u2026" : "\u751F\u6210\u6388\u6743\u94FE\u63A5" }),
+            /* @__PURE__ */ u3(StatusPill, { tone: QR_STATUS_TONE[qr.status], children: QR_STATUS_LABEL[qr.status] })
+          ] })
+        ] }),
+        /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u626B\u7801\u521B\u5EFA\u5230\u54EA\u4E2A\u5F00\u653E\u5E73\u53F0\u3002" })
       ] }),
       qr.error ? /* @__PURE__ */ u3(Alert, { children: qr.error }) : null,
       session ? /* @__PURE__ */ u3("div", { class: "qr-card", children: [

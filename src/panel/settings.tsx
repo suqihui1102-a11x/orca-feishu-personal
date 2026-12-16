@@ -65,9 +65,23 @@ function formatRelativeTime(at: number, now = Date.now()): string {
   return new Date(at).toLocaleDateString()
 }
 
+const POLLER_LABEL = {
+  running: '运行中',
+  error: '异常',
+  off: '已关闭'
+} as const
+
+const POLLER_TONE = {
+  running: 'success',
+  error: 'danger',
+  off: 'neutral'
+} as const
+
 export function Settings(props: SettingsProps): JSX.Element {
   const { config, status, draft, textDirty, busy } = props
   const state = status?.state ?? 'disconnected'
+  const pollerState = status?.pollerState ?? 'off'
+  const showPoller = config.personalSelfAtEnabled || pollerState !== 'off'
   const connected = state === 'connected' || state === 'connecting'
   const missingCredentials = !config.appId.trim() || !config.hasSecret
   const dmCount = parseIdLines(draft.dmAllowlist).length
@@ -78,15 +92,16 @@ export function Settings(props: SettingsProps): JSX.Element {
     <div class="stack">
       <section class="card hero-card">
         <div class="hero-head">
-          <div class="hero-head-text">
-            <div class="hero-title-row">
-              <h1 class="hero-title">Feishu Bridge Personal</h1>
-              <StatusPill tone={CONNECTION_TONE[state]} dot>
-                Bot WS · {CONNECTION_LABEL[state]}
+          <div class="hero-status-row">
+            <StatusPill tone={CONNECTION_TONE[state]} dot>
+              Bot WS · {CONNECTION_LABEL[state]}
+            </StatusPill>
+            {showPoller ? (
+              <StatusPill tone={POLLER_TONE[pollerState]} dot>
+                User Poller · {POLLER_LABEL[pollerState]}
               </StatusPill>
-              {textDirty ? <span class="badge badge-warn">未保存</span> : null}
-            </div>
-            <p class="hero-sub">Feishu / Lark 消息接入 Orca Bot。凭据只保存在本机。</p>
+            ) : null}
+            {textDirty ? <span class="badge badge-warn">未保存</span> : null}
           </div>
           <div class="hero-actions">
             <button
@@ -560,8 +575,8 @@ function PersonalTab({ draft, status, onDraftChange }: SettingsProps): JSX.Eleme
   return (
     <>
       <Card title="个人自 @（lark-cli）" description="仅处理白名单会话中本人发出的消息。保存后生效。"
-        actions={<StatusPill dot tone={state === 'running' ? 'success' : state === 'error' ? 'danger' : 'neutral'}>
-          User Poller · {{ running: '运行中', error: '异常', off: '已关闭' }[state]}
+        actions={<StatusPill dot tone={POLLER_TONE[state]}>
+          User Poller · {POLLER_LABEL[state]}
         </StatusPill>}>
         {status?.pollerError && <Alert>最近错误：{status.pollerError}</Alert>}
         <Switch label="启用个人自 @" checked={draft.personalSelfAtEnabled}
@@ -583,39 +598,62 @@ function PersonalTab({ draft, status, onDraftChange }: SettingsProps): JSX.Eleme
         actions={<button type="button" class="btn btn-sm" onClick={() => setRules([...rules, {
           chatId: '', chatType: 'group', replyAs: 'bot', followUp: 'owner'
         }])}>添加会话</button>}>
-        {!rules.length && <p class="field-hint">列表为空，尚未监听任何会话。</p>}
+        {!rules.length && (
+          <EmptyState
+            title="尚未监听任何会话"
+            hint="点击右上角「添加会话」，按 chat_id 逐条配置触发与回复方式。"
+          />
+        )}
         {rules.map((rule, i) => (
-          <fieldset class="personal-rule" key={i}>
-            <legend>会话 {i + 1}</legend>
-            <div class="personal-row">
-              <input class="input" aria-label="chat_id" value={rule.chatId} placeholder="oc_group_example"
-                onInput={e => update(i, { chatId: e.currentTarget.value })} />
-              <button class="btn btn-sm" type="button"
+          <div class="personal-rule" key={i}>
+            <div class="personal-rule-head">
+              <span class="personal-rule-title">会话 {i + 1}</span>
+              <button class="btn btn-sm personal-rule-remove" type="button"
                 onClick={() => setRules(rules.filter((_, j) => i !== j))}>移除</button>
             </div>
+            <Field label="会话 chat_id" htmlFor={`personal-chat-${i}`}>
+              <input id={`personal-chat-${i}`} class="input mono" aria-label="chat_id" value={rule.chatId}
+                placeholder="oc_group_example"
+                onInput={e => update(i, { chatId: e.currentTarget.value })} />
+            </Field>
             <div class="personal-options">
-              <select class="select" aria-label="会话类型" value={rule.chatType}
-                onChange={e => update(i, { chatType: e.currentTarget.value as PersonalChatRule['chatType'] })}>
-                <option value="group">群聊 group</option>
-                <option value="p2p">私聊 p2p</option>
-              </select>
-              <select class="select" aria-label="回复身份" value={rule.replyAs}
-                onChange={e => update(i, { replyAs: e.currentTarget.value as PersonalChatRule['replyAs'] })}>
-                <option value="bot">Bot 话题</option>
-                <option value="owner-dm">仅私聊我</option>
-                <option value="user">本人话题</option>
-              </select>
-              <select class="select" aria-label="话题续聊" value={rule.followUp}
-                onChange={e => update(i, { followUp: e.currentTarget.value as PersonalChatRule['followUp'] })}>
-                <option value="owner">话题内自动续聊</option>
-                <option value="explicit">每次需 @</option>
-              </select>
+              <Field label="会话类型" htmlFor={`personal-type-${i}`}>
+                <div class="select-wrap">
+                  <select id={`personal-type-${i}`} class="select" aria-label="会话类型" value={rule.chatType}
+                    onChange={e => update(i, { chatType: e.currentTarget.value as PersonalChatRule['chatType'] })}>
+                    <option value="group">群聊 group</option>
+                    <option value="p2p">私聊 p2p</option>
+                  </select>
+                  <Chevron />
+                </div>
+              </Field>
+              <Field label="回复身份" htmlFor={`personal-reply-${i}`}>
+                <div class="select-wrap">
+                  <select id={`personal-reply-${i}`} class="select" aria-label="回复身份" value={rule.replyAs}
+                    onChange={e => update(i, { replyAs: e.currentTarget.value as PersonalChatRule['replyAs'] })}>
+                    <option value="bot">Bot 话题</option>
+                    <option value="owner-dm">仅私聊我</option>
+                    <option value="user">本人话题</option>
+                  </select>
+                  <Chevron />
+                </div>
+              </Field>
+              <Field label="话题续聊" htmlFor={`personal-followup-${i}`}>
+                <div class="select-wrap">
+                  <select id={`personal-followup-${i}`} class="select" aria-label="话题续聊" value={rule.followUp}
+                    onChange={e => update(i, { followUp: e.currentTarget.value as PersonalChatRule['followUp'] })}>
+                    <option value="owner">话题内自动续聊</option>
+                    <option value="explicit">每次需 @</option>
+                  </select>
+                  <Chevron />
+                </div>
+              </Field>
             </div>
             {rule.chatType === 'p2p' && <Field label="私聊前缀（可选）" htmlFor={`personal-prefix-${i}`} hint="末尾空格会保留。">
               <input id={`personal-prefix-${i}`} class="input" aria-label="私聊前缀" placeholder="/orca " value={rule.p2pPrefix ?? ''}
                 onInput={e => update(i, { p2pPrefix: e.currentTarget.value })} />
             </Field>}
-          </fieldset>
+          </div>
         ))}
       </Card>
     </>
