@@ -101995,7 +101995,7 @@ var UserPollSource = class {
       if (this.stopped) return interval;
       const cursors = {};
       const jobs = [];
-      const recent = (await threads.all()).filter((s) => s.appId === config.appId && s.ownerId === config.ownerOpenId && s.replyAs !== "owner-dm" && !!s.threadId && s.lastActiveAt >= now - 864e5 && config.personalChats.some((r) => r.chatId === s.chatId)).sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 20);
+      const recent = (await threads.all()).filter((s) => s.appId === config.appId && s.ownerId === config.ownerOpenId && s.replyAs !== "owner-dm" && !!s.threadId && s.lastActiveAt >= now - 864e5 && config.personalChats.some((r) => r.chatId === s.chatId && (!s.personal || r.replyAs === s.replyAs))).sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 20);
       if (this.stopped) return interval;
       for (const rule of config.personalChats) {
         const key = JSON.stringify([config.appId, config.ownerOpenId, rule.chatId, rule.chatType]);
@@ -108133,6 +108133,108 @@ var import_node_sdk2 = __toESM(require_lib2(), 1);
 
 // src/delivery.ts
 import { createHash as createHash2 } from "node:crypto";
+
+// src/policy.ts
+var ALLOWLIST_REASONS = /* @__PURE__ */ new Set([
+  "group_disabled",
+  "group_not_allowed",
+  "group_sender_not_allowed",
+  "dm_not_allowed"
+]);
+function isAllowlistRefusal(reason) {
+  return ALLOWLIST_REASONS.has(reason);
+}
+function sessionAuthorizationError(session, chatType, config) {
+  if (session.appId !== config.appId) return "\u4F1A\u8BDD\u6388\u6743\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u505C\u6B62\u6295\u9012";
+  if (!session.personal) return null;
+  const rule = config.personalChats.find((r) => r.chatId === session.chatId && r.chatType === chatType);
+  if (!config.personalSelfAtEnabled || config.ownerOpenId !== session.ownerId || !rule) {
+    return "\u4F1A\u8BDD\u6388\u6743\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u505C\u6B62\u6295\u9012";
+  }
+  return rule.replyAs === session.replyAs ? null : "\u56DE\u590D\u8EAB\u4EFD\u5DF2\u66F4\u6539\uFF0C\u8BF7\u91CD\u65B0\u81EA @ \u53D1\u8D77\u65B0\u8BDD\u9898\u3002";
+}
+function personalTrigger(message, config, rule, bound) {
+  const owner = config.ownerOpenId;
+  if (!config.personalSelfAtEnabled || !owner.startsWith("ou_") || message.senderType !== "user" || message.senderIsBot || message.senderId !== owner || message.chatId !== rule.chatId || message.chatType !== rule.chatType) return null;
+  const text = message.content ?? "";
+  if (text.trimStart().startsWith("[Orca \xB7 ")) return null;
+  const mention = message.mentions?.find((m) => m.openId === owner) ?? (bound && message.mentionedBot ? message.mentions?.find((m) => m.isBot) : void 0);
+  if (mention) {
+    let content = text;
+    const index = mention.key ? text.indexOf(mention.key) : -1;
+    if (index !== -1 && !/\d/.test(text[index + mention.key.length] ?? "")) {
+      content = text.replace(mention.key, "");
+    } else {
+      content = text.replace(
+        /<at\s+(?:user_id|id|open_id)=["']?([^"'\s>]+)["']?[^>]*>(?:[^<]*<\/at>)?/gi,
+        (tag, id) => id === mention.openId ? "" : tag
+      );
+      if (content === text && mention.name) {
+        const prefix = "@" + mention.name;
+        if (text === prefix) content = "";
+        else if (text.startsWith(prefix) && /^\s/.test(text.slice(prefix.length))) {
+          content = text.slice(prefix.length);
+        }
+      }
+    }
+    return { content: content.trimStart(), automatic: false };
+  }
+  if (rule.chatType === "p2p" && rule.p2pPrefix && text.startsWith(rule.p2pPrefix)) {
+    return { content: text.slice(rule.p2pPrefix.length), automatic: false };
+  }
+  if (bound && (rule.followUp === "owner" || message.mentionedBot)) {
+    return { content: text, automatic: !message.mentionedBot };
+  }
+  return null;
+}
+function evaluatePolicy(message, config, options, personal = false) {
+  if (message.senderIsBot === true || message.senderType === "bot") {
+    return { allowed: false, reason: "bot_sender" };
+  }
+  if (message.senderType !== "user") {
+    return { allowed: false, reason: "unknown_sender_type" };
+  }
+  if (typeof message.rawContentType !== "string" || message.rawContentType.trim() === "") {
+    return { allowed: false, reason: "unknown_message_type" };
+  }
+  if (message.rawContentType !== "text" && message.rawContentType !== "merge_forward") {
+    return { allowed: false, reason: "unsupported_type" };
+  }
+  if (message.rawContentType === "text" && (!message.content || !message.content.trim())) {
+    return { allowed: false, reason: "empty_text" };
+  }
+  if (isStale2(message.createTime, options.now, options.staleMs)) {
+    return { allowed: false, reason: "stale" };
+  }
+  if (personal) return { allowed: true };
+  if (message.chatType === "p2p") {
+    if (!config.dmAllowlist.includes(message.senderId)) {
+      return { allowed: false, reason: "dm_not_allowed" };
+    }
+    return { allowed: true };
+  }
+  if (!config.groupsEnabled) return { allowed: false, reason: "group_disabled" };
+  if (!config.groupAllowlist.includes(message.chatId)) {
+    return { allowed: false, reason: "group_not_allowed" };
+  }
+  if (!config.groupSenderAllowlist.includes(message.senderId)) {
+    return { allowed: false, reason: "group_sender_not_allowed" };
+  }
+  if (message.mentionAll === true && message.mentionedBot !== true) {
+    return { allowed: false, reason: "mention_all_only" };
+  }
+  if (!message.mentionedBot) return { allowed: false, reason: "no_mention" };
+  return { allowed: true };
+}
+function isStale2(createTime, now, staleMs) {
+  if (typeof createTime !== "number" || !Number.isFinite(createTime) || createTime <= 0) {
+    return false;
+  }
+  const at = createTime < 1e12 ? createTime * 1e3 : createTime;
+  return now - at > staleMs;
+}
+
+// src/delivery.ts
 function neutralizeMentions(text) {
   return text.replace(/<\/?at\b/gi, (tag) => "\uFF1C" + tag.slice(1)).replace(/@all\b/gi, "\uFF20all");
 }
@@ -108146,10 +108248,6 @@ var Delivery = class {
   async send(item, target, input, part) {
     const { mappings, channel } = this.ports;
     const session = item.session;
-    const config = this.ports.getConfig();
-    if (session && (session.appId !== config.appId || session.personal && (!config.personalSelfAtEnabled || config.ownerOpenId !== session.ownerId || !config.personalChats.some((rule) => rule.chatId === session.chatId && rule.chatType === item.chatType)))) {
-      throw new Error("\u4F1A\u8BDD\u6388\u6743\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u505C\u6B62\u6295\u9012");
-    }
     const key = session ? threadKey(session) : item.chatId;
     const uuid = createHash2("sha256").update(JSON.stringify([key, item.messageId, part])).digest("hex").slice(0, 32);
     const text = neutralizeMentions("text" in input ? input.text : "markdown" in input ? input.markdown : "");
@@ -108157,6 +108255,8 @@ var Delivery = class {
     let chunks = [];
     let receipt = {};
     try {
+      const error = session && sessionAuthorizationError(session, item.chatType, this.ports.getConfig());
+      if (error) throw new Error(error);
       if (session && !target.privateMode) {
         const root = session.rootMessageId;
         if (!root) throw new Error("\u7F3A\u5C11\u8BDD\u9898\u6839\u6D88\u606F");
@@ -108168,10 +108268,10 @@ var Delivery = class {
               uuid,
               "[Orca \xB7 " + neutralizeMentions(session.botName) + "]\n\n" + text
             );
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : "\u672C\u4EBA\u8BDD\u9898\u56DE\u590D\u5931\u8D25";
+          } catch (error2) {
+            const reason = error2 instanceof Error ? error2.message : "\u672C\u4EBA\u8BDD\u9898\u56DE\u590D\u5931\u8D25";
             this.ports.onUserError?.(/^missing_scope\s*$/.test(reason) ? "missing_scope im:message.send_as_user" : reason);
-            throw error;
+            throw error2;
           }
         } else {
           const client = this.ports.botClient?.();
@@ -108376,97 +108476,6 @@ async function discoverNewChat(options) {
     if (now() >= deadline) return null;
     await sleep2(intervalMs);
   }
-}
-
-// src/policy.ts
-var ALLOWLIST_REASONS = /* @__PURE__ */ new Set([
-  "group_disabled",
-  "group_not_allowed",
-  "group_sender_not_allowed",
-  "dm_not_allowed"
-]);
-function isAllowlistRefusal(reason) {
-  return ALLOWLIST_REASONS.has(reason);
-}
-function personalTrigger(message, config, rule, bound) {
-  const owner = config.ownerOpenId;
-  if (!config.personalSelfAtEnabled || !owner.startsWith("ou_") || message.senderType !== "user" || message.senderIsBot || message.senderId !== owner || message.chatId !== rule.chatId || message.chatType !== rule.chatType) return null;
-  const text = message.content ?? "";
-  if (text.trimStart().startsWith("[Orca \xB7 ")) return null;
-  const mention = message.mentions?.find((m) => m.openId === owner) ?? (bound && message.mentionedBot ? message.mentions?.find((m) => m.isBot) : void 0);
-  if (mention) {
-    let content = text;
-    const index = mention.key ? text.indexOf(mention.key) : -1;
-    if (index !== -1 && !/\d/.test(text[index + mention.key.length] ?? "")) {
-      content = text.replace(mention.key, "");
-    } else {
-      content = text.replace(
-        /<at\s+(?:user_id|id|open_id)=["']?([^"'\s>]+)["']?[^>]*>(?:[^<]*<\/at>)?/gi,
-        (tag, id) => id === mention.openId ? "" : tag
-      );
-      if (content === text && mention.name) {
-        const prefix = "@" + mention.name;
-        if (text === prefix) content = "";
-        else if (text.startsWith(prefix) && /^\s/.test(text.slice(prefix.length))) {
-          content = text.slice(prefix.length);
-        }
-      }
-    }
-    return { content: content.trimStart(), automatic: false };
-  }
-  if (rule.chatType === "p2p" && rule.p2pPrefix && text.startsWith(rule.p2pPrefix)) {
-    return { content: text.slice(rule.p2pPrefix.length), automatic: false };
-  }
-  if (bound && (rule.followUp === "owner" || message.mentionedBot)) {
-    return { content: text, automatic: !message.mentionedBot };
-  }
-  return null;
-}
-function evaluatePolicy(message, config, options, personal = false) {
-  if (message.senderIsBot === true || message.senderType === "bot") {
-    return { allowed: false, reason: "bot_sender" };
-  }
-  if (message.senderType !== "user") {
-    return { allowed: false, reason: "unknown_sender_type" };
-  }
-  if (typeof message.rawContentType !== "string" || message.rawContentType.trim() === "") {
-    return { allowed: false, reason: "unknown_message_type" };
-  }
-  if (message.rawContentType !== "text" && message.rawContentType !== "merge_forward") {
-    return { allowed: false, reason: "unsupported_type" };
-  }
-  if (message.rawContentType === "text" && (!message.content || !message.content.trim())) {
-    return { allowed: false, reason: "empty_text" };
-  }
-  if (isStale2(message.createTime, options.now, options.staleMs)) {
-    return { allowed: false, reason: "stale" };
-  }
-  if (personal) return { allowed: true };
-  if (message.chatType === "p2p") {
-    if (!config.dmAllowlist.includes(message.senderId)) {
-      return { allowed: false, reason: "dm_not_allowed" };
-    }
-    return { allowed: true };
-  }
-  if (!config.groupsEnabled) return { allowed: false, reason: "group_disabled" };
-  if (!config.groupAllowlist.includes(message.chatId)) {
-    return { allowed: false, reason: "group_not_allowed" };
-  }
-  if (!config.groupSenderAllowlist.includes(message.senderId)) {
-    return { allowed: false, reason: "group_sender_not_allowed" };
-  }
-  if (message.mentionAll === true && message.mentionedBot !== true) {
-    return { allowed: false, reason: "mention_all_only" };
-  }
-  if (!message.mentionedBot) return { allowed: false, reason: "no_mention" };
-  return { allowed: true };
-}
-function isStale2(createTime, now, staleMs) {
-  if (typeof createTime !== "number" || !Number.isFinite(createTime) || createTime <= 0) {
-    return false;
-  }
-  const at = createTime < 1e12 ? createTime * 1e3 : createTime;
-  return now - at > staleMs;
 }
 
 // src/cli.ts
@@ -109378,6 +109387,7 @@ function buildProgressCard(input) {
   };
 }
 var ProgressCard = class {
+  authorized;
   channel;
   messageId;
   log;
@@ -109397,6 +109407,7 @@ var ProgressCard = class {
   recalled = false;
   chain = Promise.resolve();
   constructor(channel, messageId, log, options = {}) {
+    this.authorized = options.authorized;
     this.channel = channel;
     this.messageId = messageId;
     this.log = log;
@@ -109461,7 +109472,7 @@ var ProgressCard = class {
   async apply(status, view, summary) {
     if (this.stopped) return false;
     const updateCard = this.channel.updateCard;
-    if (typeof updateCard !== "function") {
+    if (typeof updateCard !== "function" || this.authorized && !this.authorized()) {
       this.stopped = true;
       return false;
     }
@@ -109978,6 +109989,7 @@ var Bridge = class {
   async handleMessage(message) {
     if (this.stopped) return { allowed: false, reason: "stale" };
     const config = this.getConfig();
+    const privateOnly = message.chatType === "group" && config.groupReplyMode === "owner-dm";
     const now = this.now();
     if (!validRoute(message.messageId, message.rootId, message.threadId)) {
       return { allowed: false, reason: "invalid_route" };
@@ -109987,7 +109999,7 @@ var Bridge = class {
     const fromPoller = message.source === "user";
     const rule = config.personalChats.find((r) => r.chatId === message.chatId && r.chatType === message.chatType);
     const bound = message.rootId || message.threadId ? await this.mappings.threads.find(config.appId, message.chatId, message.rootId, message.threadId) : void 0;
-    if (bound && (bound.ownerId !== message.senderId || bound.personal && (!rule || !config.personalSelfAtEnabled || config.ownerOpenId !== bound.ownerId))) {
+    if (bound && (bound.ownerId !== message.senderId || !this.authorized(message, bound))) {
       return { allowed: false, reason: "not_owner" };
     }
     const trigger = rule && personalTrigger(message, config, rule, !!bound && fromPoller);
@@ -110082,7 +110094,7 @@ var Bridge = class {
       }
     }
     this.dedup.add(message.messageId, now);
-    const admission = this.enqueue(message);
+    const admission = this.enqueue(message, !session && privateOnly);
     if (admission === "queued") return decision;
     if (admission === "queue_full") {
       await this.noticeDrop(message, config, NOTIFY.queueFull);
@@ -110120,7 +110132,7 @@ var Bridge = class {
    * the cap protects memory and agent spend, the bucket stops one member from
    * filling the queue instantly. A rejected message never reaches the queue.
    */
-  enqueue(message) {
+  enqueue(message, privateOnly) {
     const key = message.session ? threadKey(message.session) : message.chatId;
     const queue = this.queues.get(key);
     if (queue && this.queueLimit > 0 && queue.items.length >= this.queueLimit) {
@@ -110134,7 +110146,7 @@ var Bridge = class {
       target = { items: [], running: false };
       this.queues.set(key, target);
     }
-    target.items.push(message);
+    target.items.push({ item: message, privateOnly });
     if (!target.running) void this.drain(key);
     return "queued";
   }
@@ -110198,9 +110210,9 @@ var Bridge = class {
     queue.running = true;
     try {
       while (!this.stopped && queue.items.length > 0) {
-        const item = queue.items.shift();
-        if (!item) break;
+        const { item, privateOnly } = queue.items.shift();
         const config = { ...this.getConfig() };
+        if (privateOnly) config.groupReplyMode = "owner-dm";
         try {
           await this.process(item, config);
         } catch (error) {
@@ -110214,11 +110226,16 @@ var Bridge = class {
       this.settleIdle();
     }
   }
+  authorized(item, session = item.session) {
+    const error = session && sessionAuthorizationError(session, item.chatType, this.getConfig());
+    if (error) this.log(error);
+    return !error;
+  }
   async process(item, config) {
     if (item.session) {
       const s = item.session;
-      if (s.appId !== config.appId || s.personal && (!config.personalSelfAtEnabled || config.ownerOpenId !== s.ownerId || !config.personalChats.some((r) => r.chatId === s.chatId))) return;
       item.session = await this.mappings.threads.find(s.appId, s.chatId, s.rootMessageId) ?? s;
+      if (!this.authorized(item)) return;
     }
     const primaryBot = config.botName.trim();
     const route = resolveRoute(item.content ?? "", primaryBot, config.routableBots);
@@ -110336,7 +110353,7 @@ var Bridge = class {
       let discovered;
       try {
         await previous;
-        if (this.stopped) return;
+        if (this.stopped || !this.authorized(item)) return;
         sentAt = this.now();
         await this.gateway.sendHandoff({ bot, chat: "new", subject, body });
         discovered = await discoverNewChat({
@@ -110363,7 +110380,7 @@ var Bridge = class {
       } else await this.mappings.set(key, orcaChatId, this.now());
     } else {
       baseline = await this.readSnapshot(orcaChatId);
-      if (this.stopped) return;
+      if (this.stopped || !this.authorized(item)) return;
       sentAt = this.now();
       await this.gateway.sendHandoff({ bot, chat: orcaChatId, subject, body });
     }
@@ -110467,6 +110484,7 @@ var Bridge = class {
     const add = this.channel.addReaction;
     if (typeof add !== "function") return null;
     for (const emoji of REACTION_FALLBACKS) {
+      if (!this.authorized(item)) return null;
       try {
         const added = await add.call(this.channel, item.messageId, emoji);
         const reactionId = typeof added === "string" ? added.trim() : "";
@@ -110568,6 +110586,7 @@ var Bridge = class {
         return null;
       }
       return new ProgressCard(this.channel, messageId, (message) => this.log(message), {
+        authorized: () => this.authorized(item),
         botName: bot,
         startedAt,
         now: this.now,

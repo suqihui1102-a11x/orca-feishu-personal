@@ -357,12 +357,15 @@ async function settle(bridge: Bridge): Promise<void> {
 function scriptedGateway(options: { gateFirst?: boolean } = {}): {
   gateway: BridgeGateway
   release: () => void
+  gated: Promise<void>
   handoffs: string[]
 } {
   const chats: BotChatView[] = []
   const transcripts = new Map<string, TranscriptEntry[]>()
   const handoffs: string[] = []
   const gates: Array<() => void> = []
+  let entered!: () => void
+  const gated = new Promise<void>(resolve => { entered = resolve })
   let chatSeq = 0
   const gateway: BridgeGateway = {
     async listChats() {
@@ -378,6 +381,7 @@ function scriptedGateway(options: { gateFirst?: boolean } = {}): {
     },
     async sendHandoff({ chat, subject, body }) {
       if (options.gateFirst && handoffs.length === 0) {
+        entered()
         await new Promise<void>((resolve) => gates.push(resolve))
       }
       let chatId = chat
@@ -405,7 +409,7 @@ function scriptedGateway(options: { gateFirst?: boolean } = {}): {
       handoffs.push(body)
     }
   }
-  return { gateway, handoffs, release: () => gates.shift()?.() }
+  return { gateway, handoffs, gated, release: () => gates.shift()?.() }
 }
 
 /** A chat that never answers: `readReply` always reports a busy turn. */
@@ -2508,6 +2512,41 @@ test('a group whose sender is not in the strict allowlist is dropped', async () 
     assert.equal(ctx.refused[0].id, 'ou_stranger')
   } finally {
     ctx.stateFile.cleanup()
+  }
+})
+
+test('同群排队时准入或出队要求私聊，第二条只发触发者，无法寻址也不回退群', async () => {
+  for (const [before, after, sender] of [
+    ['owner-dm', 'owner-dm', 'ou_stranger'], ['owner-dm', 'in-place', 'ou_stranger'],
+    ['owner-dm', 'thread', 'ou_stranger'], ['in-place', 'owner-dm', 'ou_stranger'],
+    ['owner-dm', 'in-place', 'u_group_user']
+  ] as const) {
+    const scripted = scriptedGateway({ gateFirst: true })
+    const ctx = setup({}, { gateway: scripted.gateway, config: { groupReplyMode: before },
+      progress: true, reactions: true })
+    try {
+      assert.deepEqual(await ctx.bridge.handleMessage(group('first', 'ou_trusted')), { allowed: true })
+      await scripted.gated
+      assert.deepEqual(await ctx.bridge.handleMessage(group('second', sender)), { allowed: true })
+      assert.deepEqual(await ctx.bridge.handleMessage(group('status', sender, '/status')), { allowed: true })
+      ctx.config.groupReplyMode = after
+      scripted.release()
+      await settle(ctx.bridge)
+      assert.equal(scripted.handoffs.length, 2)
+      assert.deepEqual(ctx.reactionAdds.map(r => r.messageId), before === 'in-place' ? ['first'] : [])
+      const firstTarget = before === 'in-place' ? 'oc_group' : 'ou_trusted'
+      assert.deepEqual(ctx.sent.map(s => s.chatId), [firstTarget, firstTarget,
+        ...(sender === 'ou_stranger' ? [sender, sender, sender] : [])])
+      if (sender === 'ou_stranger') {
+        const [card, result, status] = ctx.sent.slice(2)
+        assert.ok('card' in card.input)
+        assert.match(JSON.stringify(result.input), /reply 2.*openChatId=oc_group/)
+        assert.match(textOf(status)!, /私聊发送者[\s\S]*openChatId=oc_group/)
+        assert.ok(ctx.sent.slice(2).every(s => !s.options?.replyTo))
+      }
+    } finally {
+      ctx.stateFile.cleanup()
+    }
   }
 })
 

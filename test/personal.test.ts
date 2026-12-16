@@ -233,6 +233,11 @@ test('轮询并发最多两路，只取白名单内最近 24 小时的 20 个活
   for (let i = 0; i < 20; i++) await threads.save({
     ...latest, rootMessageId: 'private_' + i, threadId: 'private_thread_' + i, replyAs: 'owner-dm', lastActiveAt: now
   })
+  // 最近的旧 Bot 身份不能占用当前本人身份的 20 个名额。
+  for (let i = 0; i < 20; i++) await threads.save({
+    ...latest, chatId: rule.chatId, rootMessageId: 'old_' + i, threadId: 'old_thread_' + i,
+    replyAs: 'bot', lastActiveAt: now
+  })
   let current = 0
   let max = 0
   const accepted: string[] = []

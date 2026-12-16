@@ -4,6 +4,7 @@ import type { BridgeConfig } from './config'
 import type { MappingStore } from './mapping'
 import { validRouteId, type IncomingMessage } from './incoming'
 import type { LarkCli } from './lark-cli'
+import { sessionAuthorizationError } from './policy'
 import { threadKey } from './thread-session'
 
 export interface BotClient {
@@ -34,12 +35,6 @@ export class Delivery {
     part: string): Promise<{ messageId?: string; threadId?: string }> {
     const { mappings, channel } = this.ports
     const session = item.session
-    const config = this.ports.getConfig()
-    if (session && (session.appId !== config.appId || (session.personal &&
-        (!config.personalSelfAtEnabled || config.ownerOpenId !== session.ownerId ||
-         !config.personalChats.some(rule => rule.chatId === session.chatId && rule.chatType === item.chatType))))) {
-      throw new Error('会话授权已变更，已停止投递')
-    }
     const key = session ? threadKey(session) : item.chatId
     const uuid = createHash('sha256').update(JSON.stringify([key, item.messageId, part])).digest('hex').slice(0, 32)
     const text = neutralizeMentions('text' in input ? input.text : 'markdown' in input ? input.markdown : '')
@@ -47,6 +42,9 @@ export class Delivery {
     let chunks: string[] = []
     let receipt: { messageId?: string; threadId?: string } = {}
     try {
+      // 登记 pending 期间规则也可能改变，拒绝时仍由 finally 释放占用。
+      const error = session && sessionAuthorizationError(session, item.chatType, this.ports.getConfig())
+      if (error) throw new Error(error)
       if (session && !target.privateMode) {
         const root = session.rootMessageId
         if (!root) throw new Error('缺少话题根消息')

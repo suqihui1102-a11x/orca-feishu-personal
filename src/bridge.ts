@@ -13,7 +13,8 @@ import {
   evaluatePolicy,
   isAllowlistRefusal,
   type Decision,
-  personalTrigger
+  personalTrigger,
+  sessionAuthorizationError
 } from './policy'
 import {
   appendHandoffRef,
@@ -230,7 +231,7 @@ export function detailContext(message: IncomingMessage): string {
 }
 
 interface QueueState {
-  items: IncomingMessage[]
+  items: { item: IncomingMessage; privateOnly: boolean }[]
   running: boolean
 }
 
@@ -324,6 +325,7 @@ export class Bridge {
   async handleMessage(message: IncomingMessage): Promise<Decision> {
     if (this.stopped) return { allowed: false, reason: 'stale' }
     const config = this.getConfig()
+    const privateOnly = message.chatType === 'group' && config.groupReplyMode === 'owner-dm'
     const now = this.now()
     if (!validRoute(message.messageId, message.rootId, message.threadId)) {
       return { allowed: false, reason: 'invalid_route' }
@@ -336,8 +338,7 @@ export class Bridge {
     const bound = message.rootId || message.threadId
       ? await this.mappings.threads.find(config.appId, message.chatId, message.rootId, message.threadId)
       : undefined
-    if (bound && (bound.ownerId !== message.senderId || (bound.personal &&
-        (!rule || !config.personalSelfAtEnabled || config.ownerOpenId !== bound.ownerId)))) {
+    if (bound && (bound.ownerId !== message.senderId || !this.authorized(message, bound))) {
       return { allowed: false, reason: 'not_owner' }
     }
     const trigger = rule && personalTrigger(message, config, rule, !!bound && fromPoller)
@@ -432,7 +433,7 @@ export class Bridge {
       }
     }
     this.dedup.add(message.messageId, now)
-    const admission = this.enqueue(message)
+    const admission = this.enqueue(message, !session && privateOnly)
     if (admission === 'queued') return decision
     if (admission === 'queue_full') {
       await this.noticeDrop(message, config, NOTIFY.queueFull)
@@ -474,7 +475,7 @@ export class Bridge {
    * the cap protects memory and agent spend, the bucket stops one member from
    * filling the queue instantly. A rejected message never reaches the queue.
    */
-  private enqueue(message: IncomingMessage): 'queued' | 'queue_full' | 'rate_limited' {
+  private enqueue(message: IncomingMessage, privateOnly: boolean): 'queued' | 'queue_full' | 'rate_limited' {
     const key = message.session ? threadKey(message.session) : message.chatId
     const queue = this.queues.get(key)
     if (queue && this.queueLimit > 0 && queue.items.length >= this.queueLimit) {
@@ -489,7 +490,7 @@ export class Bridge {
       target = { items: [], running: false }
       this.queues.set(key, target)
     }
-    target.items.push(message)
+    target.items.push({ item: message, privateOnly })
     if (!target.running) void this.drain(key)
     return 'queued'
   }
@@ -561,9 +562,10 @@ export class Bridge {
     queue.running = true
     try {
       while (!this.stopped && queue.items.length > 0) {
-        const item = queue.items.shift()
-        if (!item) break
+        const { item, privateOnly } = queue.items.shift()!
         const config = { ...this.getConfig() }
+        // 准入和出队任一时刻要求私聊，都不能向群发送。
+        if (privateOnly) config.groupReplyMode = 'owner-dm'
         try {
           await this.process(item, config)
         } catch (error) {
@@ -578,12 +580,17 @@ export class Bridge {
     }
   }
 
+  private authorized(item: IncomingMessage, session = item.session): boolean {
+    const error = session && sessionAuthorizationError(session, item.chatType, this.getConfig())
+    if (error) this.log(error)
+    return !error
+  }
+
   private async process(item: IncomingMessage, config: BridgeConfig): Promise<void> {
     if (item.session) {
       const s = item.session
-      if (s.appId !== config.appId || (s.personal && (!config.personalSelfAtEnabled ||
-          config.ownerOpenId !== s.ownerId || !config.personalChats.some(r => r.chatId === s.chatId)))) return
       item.session = await this.mappings.threads.find(s.appId, s.chatId, s.rootMessageId) ?? s
+      if (!this.authorized(item)) return
     }
     const primaryBot = config.botName.trim()
     const route = resolveRoute(item.content ?? '', primaryBot, config.routableBots)
@@ -740,7 +747,7 @@ export class Bridge {
       let discovered: BotChatView | null
       try {
         await previous
-        if (this.stopped) return
+        if (this.stopped || !this.authorized(item)) return
         sentAt = this.now()
         await this.gateway.sendHandoff({ bot, chat: 'new', subject, body })
         discovered = await discoverNewChat({
@@ -763,7 +770,7 @@ export class Bridge {
       } else await this.mappings.set(key, orcaChatId, this.now())
     } else {
       baseline = await this.readSnapshot(orcaChatId)
-      if (this.stopped) return
+      if (this.stopped || !this.authorized(item)) return
       sentAt = this.now()
       await this.gateway.sendHandoff({ bot, chat: orcaChatId, subject, body })
     }
@@ -887,6 +894,7 @@ export class Bridge {
     const add = this.channel.addReaction
     if (typeof add !== 'function') return null
     for (const emoji of REACTION_FALLBACKS) {
+      if (!this.authorized(item)) return null
       try {
         const added = await add.call(this.channel, item.messageId, emoji)
         const reactionId = typeof added === 'string' ? added.trim() : ''
@@ -1015,6 +1023,7 @@ export class Bridge {
         return null
       }
       return new ProgressCard(this.channel, messageId, (message) => this.log(message), {
+        authorized: () => this.authorized(item),
         botName: bot,
         startedAt,
         now: this.now,

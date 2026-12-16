@@ -41,6 +41,7 @@ function setup(replyAs: PersonalChatRule['replyAs'] = 'user', storage = memorySt
   const log: string[] = []
   const errors: string[] = []
   const reactions: string[] = []
+  const updates: string[] = []
   const options = { text: '收到', failAt: 0, userError: '', timeout: false, creating: 0, maxCreating: 0,
     receipt: undefined as { message_id: string; thread_id?: string } | undefined }
   let clock = now
@@ -78,7 +79,7 @@ function setup(replyAs: PersonalChatRule['replyAs'] = 'user', storage = memorySt
     channel: {
       async send(to, input) { plain.push({ to, input }); return { messageId: 'om_private' } },
       async addReaction(id) { reactions.push(id); return 'reaction' },
-      async updateCard() {}
+      async updateCard(id) { updates.push(id) }
     },
     userCli: { async reply(root, uuid, text) {
       users.push({ root, uuid, text })
@@ -93,7 +94,7 @@ function setup(replyAs: PersonalChatRule['replyAs'] = 'user', storage = memorySt
     assert.deepEqual(await bridge.handleMessage(item), { allowed: true })
     await bridge.whenIdle()
   }
-  return { bridge, turn, config, client, calls, plain, chats, sent, users, mappings, options, log, errors, reactions, gateway }
+  return { bridge, turn, config, client, calls, plain, chats, sent, users, mappings, options, log, errors, reactions, updates, gateway }
 }
 
 async function ws(id: string, ids: { message_id?: unknown; root_id?: unknown; thread_id?: unknown } = {}) {
@@ -496,6 +497,74 @@ test('自 @ 本人分段均有前缀，话题自动续聊继承身份和 Bot，�
   assert.equal((await ctx.bridge.handleMessage(personal('om_no', 'more', 'om_root'))).allowed, false)
   await ctx.turn(personal('om_yes', '@_user_1 /status', 'om_root'))
   assert.match(ctx.users.at(-1)!.text, /已绑定/)
+  await ctx.turn(personal('om_explicit', '@_user_1 again', 'om_root'))
+  assert.equal(ctx.sent[2].chat, ctx.sent[0].chat)
+})
+
+test('个人话题重启后拒绝旧身份的续聊、命令和 WS，只有新根按新身份发一次', async () => {
+  for (const [before, after] of [
+    ['user', 'owner-dm'], ['bot', 'owner-dm'], ['owner-dm', 'user'], ['owner-dm', 'bot']
+  ] as const) {
+    const storage = memoryStorage()
+    await setup(before, storage).turn(personal('old', '@_user_1 hi'))
+    const ctx = setup(after, storage)
+    ctx.config.showProgress = true
+    for (const input of [
+      personal('follow', 'more', 'old'), personal('status', '@_user_1 /status', 'old'),
+      personal('reset', '@_user_1 /new more', 'old'), message('ws', 'more', { rootId: 'old' })
+    ]) assert.equal((await ctx.bridge.handleMessage(input)).allowed, false)
+    await ctx.bridge.whenIdle()
+    assert.match(ctx.log.join(' '), /回复身份已更改/)
+    assert.equal(ctx.sent.length + ctx.calls.length + ctx.users.length + ctx.plain.length + ctx.reactions.length, 0)
+    ctx.config.showProgress = false
+    await ctx.turn(personal('fresh', '@_user_1 hi'))
+    assert.equal(ctx.sent.length, 1)
+    assert.deepEqual([ctx.calls.length, ctx.users.length, ctx.plain.length],
+      [Number(after === 'bot'), Number(after === 'user'), Number(after === 'owner-dm')])
+    if (after === 'owner-dm') assert.equal(ctx.plain[0].to, owner)
+  }
+})
+
+test('出队重读时撤销身份，旧话题不添加表情、不交接、不发卡片', async () => {
+  const ctx = setup('bot')
+  ctx.config.showProgress = true
+  const find = ctx.mappings.threads.find.bind(ctx.mappings.threads)
+  ctx.mappings.threads.find = async (...args) => {
+    const result = await find(...args)
+    ctx.config.personalChats[0].replyAs = 'owner-dm'
+    return result
+  }
+  await ctx.turn(personal('root', '@_user_1 hi'))
+  assert.equal(ctx.sent.length + ctx.calls.length + ctx.reactions.length + ctx.plain.length, 0)
+  assert.match(ctx.log.join(' '), /回复身份已更改/)
+})
+
+test('投递期间切换身份阻止后续分段及卡片更新，并释放 pending', async () => {
+  for (const stage of ['pending', 'first', 'card']) {
+    const ctx = setup('bot')
+    ctx.options.text = 'x'.repeat(120)
+    ctx.config.showProgress = stage === 'card'
+    const revoke = () => { ctx.config.personalChats[0].replyAs = 'owner-dm' }
+    const messages = ctx.mappings.messages
+    const begin = messages.begin.bind(messages)
+    messages.begin = async (...args) => {
+      await begin(...args)
+      if (stage === 'pending') revoke()
+    }
+    const api = ctx.client.im.v1.message
+    const reply = api.reply
+    api.reply = async input => {
+      const receipt = await reply(input)
+      revoke()
+      return receipt
+    }
+    await ctx.turn(personal('root', '@_user_1 hi'))
+    assert.equal(ctx.calls.length, stage === 'pending' ? 0 : 1)
+    assert.equal(ctx.updates.length + ctx.plain.length, 0)
+    assert.match(ctx.log.join(' '), /回复身份已更改/)
+    const [session] = await ctx.mappings.threads.all()
+    assert.equal(await messages.admit('probe', threadKey(session), now, false), 'accepted')
+  }
 })
 
 test('个人规则分别支持 Bot 话题和附回群链接的 Owner 私聊', async () => {

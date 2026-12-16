@@ -203,6 +203,7 @@ export interface ProgressCardChannel {
 }
 
 export interface ProgressCardOptions {
+  authorized?: () => boolean
   minIntervalMs?: number
   heartbeatMs?: number
   maxFailures?: number
@@ -222,6 +223,7 @@ export interface ProgressCardOptions {
  * once and goes quiet, so the caller falls back to a plain-text notice.
  */
 export class ProgressCard {
+  private readonly authorized?: () => boolean
   private readonly channel: ProgressCardChannel
   private readonly messageId: string
   private readonly log: (message: string) => void
@@ -248,6 +250,7 @@ export class ProgressCard {
     log: (message: string) => void,
     options: ProgressCardOptions = {}
   ) {
+    this.authorized = options.authorized
     this.channel = channel
     this.messageId = messageId
     this.log = log
@@ -328,7 +331,7 @@ export class ProgressCard {
   ): Promise<boolean> {
     if (this.stopped) return false
     const updateCard = this.channel.updateCard
-    if (typeof updateCard !== 'function') {
+    if (typeof updateCard !== 'function' || (this.authorized && !this.authorized())) {
       this.stopped = true
       return false
     }
