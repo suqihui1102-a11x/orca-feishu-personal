@@ -1,7 +1,7 @@
 // 按话题或聊天排队，同一 Bot 只串行创建与发现。
 import { Delivery, neutralizeMentions, type DeliveryPorts } from './delivery'
-import { threadKey } from './thread-session'
-import type { IncomingMessage } from './incoming'
+import { OwnerConflictError, threadKey } from './thread-session'
+import { validRoute, type IncomingMessage } from './incoming'
 export type { IncomingMessage } from './incoming'
 import { randomUUID } from 'node:crypto'
 import { chunkText, stripAnsi, stripAnsiSequences, truncateUtf16 } from './chunk'
@@ -325,14 +325,16 @@ export class Bridge {
     if (this.stopped) return { allowed: false, reason: 'stale' }
     const config = this.getConfig()
     const now = this.now()
-    if (!message.messageId || message.content?.trimStart().startsWith('[Orca · ') ||
+    if (!validRoute(message.messageId, message.rootId, message.threadId)) {
+      return { allowed: false, reason: 'invalid_route' }
+    }
+    if (message.content?.trimStart().startsWith('[Orca · ') ||
         this.dedup.has(message.messageId, now)) return { allowed: false, reason: 'duplicate' }
     const original = message
     const fromPoller = message.source === 'user'
     const rule = config.personalChats.find(r => r.chatId === message.chatId && r.chatType === message.chatType)
-    const root = message.rootId || message.messageId
     const bound = message.rootId || message.threadId
-      ? await this.mappings.threads.find(config.appId, message.chatId, root, message.threadId)
+      ? await this.mappings.threads.find(config.appId, message.chatId, message.rootId, message.threadId)
       : undefined
     if (bound && (bound.ownerId !== message.senderId || (bound.personal &&
         (!rule || !config.personalSelfAtEnabled || config.ownerOpenId !== bound.ownerId)))) {
@@ -375,7 +377,7 @@ export class Bridge {
       const route = resolveRoute(message.content ?? '', config.botName, config.routableBots)
       const botName = (route.kind !== 'message' && route.bot) || config.botName
       message = { ...message, session: bound ?? {
-        appId: config.appId, chatId: message.chatId, rootMessageId: root,
+        appId: config.appId, chatId: message.chatId, rootMessageId: message.rootId || message.messageId,
         ...(message.threadId ? { threadId: message.threadId } : {}),
         botName, orcaChatId: null, replyAs: personal && rule ? rule.replyAs : 'bot',
         personal, ownerId: message.senderId, createdAt: message.createTime || now,
@@ -417,6 +419,9 @@ export class Bridge {
       }
       if (this.stopped) return { allowed: false, reason: 'stale' }
       reserved = false
+    } catch (error) {
+      if (error instanceof OwnerConflictError) return { allowed: false, reason: 'not_owner' }
+      throw error
     } finally {
       if (reserved) {
         try {

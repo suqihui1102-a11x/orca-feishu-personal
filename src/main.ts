@@ -1,6 +1,7 @@
-import { CHANNEL_SAFETY, fromChannel } from './incoming'
+import { CHANNEL_SAFETY, fromChannel, validRoute } from './incoming'
 import { LarkCli } from './lark-cli'
 import { UserPollSource } from './user-poller'
+import { RouteConflictError } from './thread-session'
 // Orca plugin worker. One Feishu long connection per app, one bridge per worker.
 // All Orca Bot work goes through the local `orca` CLI (src/cli.ts); see src/bridge.ts
 // for the per-Feishu-chat loop.
@@ -121,6 +122,7 @@ class FeishuBridgeRuntime {
   private connectChain: Promise<ActionResult> = Promise.resolve({ ok: true })
   private disposed = false
   private loggedDrop = 0
+  private readonly routeDrops = new Deduper(60_000)
 
   constructor(orca: OrcaWorkerApi) {
     this.orca = orca
@@ -504,6 +506,7 @@ class FeishuBridgeRuntime {
           try { return this.outbound?.getBotIdentity().openId } catch { return undefined }
         },
         accept: message => bridge.handleMessage(message),
+        logDrop: reason => this.logDrop(reason),
         seed: ids => this.mappings.messages.seed(ids),
         status: error => this.setPollStatus(error)
       })
@@ -650,7 +653,8 @@ class FeishuBridgeRuntime {
 
   private onMessage(channel: LarkChannel, message: NormalizedMessage): void {
     if (this.disposed || !this.bridge || this.outbound !== channel) return
-    if (!message?.messageId || !message.chatId) return
+    if (!message?.chatId) return
+    if (!validRoute(message.messageId, message.rootId, message.threadId)) return this.logDrop('invalid_route')
 
     try {
       const identity = channel.getBotIdentity()
@@ -674,7 +678,10 @@ class FeishuBridgeRuntime {
       if (decision && !decision.allowed && decision.reason !== 'duplicate' && decision.reason !== 'pending') {
         this.logDrop(decision.reason)
       }
-    })().catch((error) => this.log(`消息处理异常：${describeError(error)}`))
+    })().catch((error) => {
+      if (error instanceof RouteConflictError) this.logDrop('route_conflict')
+      else this.log(`消息处理异常：${describeError(error)}`)
+    })
   }
 
   private async resolveChatName(
@@ -720,9 +727,13 @@ class FeishuBridgeRuntime {
   }
 
   private logDrop(reason: string): void {
-    // Never log message text. Cap the volume of policy-drop lines.
-    if (this.loggedDrop >= 50) return
-    this.loggedDrop += 1
+    // 路由异常按原因每分钟记录一次，不消耗普通策略拒绝的配额。
+    if (reason === 'invalid_route' || reason === 'route_conflict') {
+      if (!this.routeDrops.first(reason)) return
+    } else {
+      if (this.loggedDrop >= 50) return
+      this.loggedDrop += 1
+    }
     this.log(`丢弃消息：${reason}`)
   }
 

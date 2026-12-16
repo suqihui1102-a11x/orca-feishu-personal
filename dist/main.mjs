@@ -101460,6 +101460,12 @@ var require_lib3 = __commonJS({
 
 // src/incoming.ts
 var CHANNEL_SAFETY = { batch: { text: { maxMessages: 1 } } };
+function validRouteId(id) {
+  return typeof id === "string" && id.trim().length > 0;
+}
+function validRoute(messageId, rootId, threadId) {
+  return validRouteId(messageId) && (rootId == null || validRouteId(rootId)) && (threadId == null || validRouteId(threadId));
+}
 function fromChannel(message, chatName) {
   const {
     messageId,
@@ -101553,7 +101559,7 @@ var LarkCli = class {
     this.run = run;
   }
   run;
-  async list(rule, since, thread) {
+  async list(rule, since, thread, logDrop) {
     const args = thread ? ["+threads-messages-list", "--as", "user", "--thread", thread, "--order", "desc", "--page-size", "30"] : [
       "+chat-messages-list",
       "--as",
@@ -101589,8 +101595,12 @@ var LarkCli = class {
       let reachedStart = false;
       const upperCap = Math.max(Date.now(), since);
       for (const row of data.messages) {
+        if (!validRoute(row?.message_id, row?.root_id, row?.thread_id)) {
+          logDrop?.("invalid_route");
+          continue;
+        }
         const parsed = timestamp(row.create_time);
-        if (!Number.isFinite(parsed.ms) || row.deleted || !row.message_id || row.chat_id && row.chat_id !== rule.chatId) continue;
+        if (!Number.isFinite(parsed.ms) || row.deleted || row.chat_id && row.chat_id !== rule.chatId) continue;
         const upper = parsed.minuteOnly ? parsed.ms + 59999 : parsed.ms;
         if (upper < since) {
           reachedStart = true;
@@ -101889,6 +101899,61 @@ function normalizeRefused(raw) {
   return { kind, id, at };
 }
 
+// src/thread-session.ts
+var RouteConflictError = class extends Error {
+};
+var OwnerConflictError = class extends Error {
+};
+function threadKey(s) {
+  return JSON.stringify([s.appId, s.chatId, s.rootMessageId]);
+}
+var ThreadSessions = class {
+  constructor(storage) {
+    this.storage = storage;
+  }
+  storage;
+  async all() {
+    const rows = await this.storage.get(STORAGE_KEYS.threadSessions);
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((s) => typeof s?.appId === "string" && typeof s.botName === "string" && validRouteId(s.rootMessageId) && typeof s.chatId === "string" && s.chatId && typeof s.ownerId === "string" && s.ownerId && typeof s.personal === "boolean" && (s.threadId === void 0 || validRouteId(s.threadId)) && (s.orcaChatId === null || typeof s.orcaChatId === "string") && Number.isFinite(s.createdAt) && Number.isFinite(s.lastActiveAt) && ["user", "bot", "owner-dm"].includes(s.replyAs) && ["active", "paused"].includes(s.status));
+  }
+  async find(appId, chatId, root, threadId) {
+    const rows = (await this.all()).filter((s) => s.appId === appId && s.chatId === chatId);
+    const byThread = threadId && rows.find((s) => s.threadId === threadId);
+    const byRoot = rows.find((s) => s.rootMessageId === root);
+    if (byThread && root && byThread.rootMessageId !== root || byRoot?.threadId && threadId && byRoot.threadId !== threadId) {
+      throw new RouteConflictError("\u67E5\u8BE2\u65F6\u8BDD\u9898\u4E0E\u6839\u6D88\u606F\u7ED1\u5B9A\u51B2\u7A81\uFF0C\u5DF2\u62D2\u7EDD\u5904\u7406");
+    }
+    return byThread || byRoot;
+  }
+  tail = Promise.resolve();
+  // 仅合并本次变动的字段，避免并行回执覆盖 /new 或熔断状态。
+  save(session, patch = {}) {
+    const run = this.tail.then(async () => {
+      const rows = await this.all();
+      const key = threadKey(session);
+      const current = rows.find((row) => threadKey(row) === key);
+      if (current && current.ownerId !== session.ownerId) {
+        throw new OwnerConflictError("\u8BDD\u9898\u5DF2\u7531\u5176\u4ED6\u53D1\u9001\u8005\u7ED1\u5B9A");
+      }
+      if (current?.threadId && patch.threadId && current.threadId !== patch.threadId) {
+        throw new RouteConflictError("\u4FDD\u5B58\u65F6\u8BDD\u9898\u4E0E\u6839\u6D88\u606F\u7ED1\u5B9A\u51B2\u7A81\uFF0C\u5DF2\u62D2\u7EDD\u5904\u7406");
+      }
+      const updated = { ...current ?? session, ...patch };
+      const rest = rows.filter((row) => threadKey(row) !== key);
+      if (updated.threadId && rest.some((row) => row.appId === updated.appId && row.chatId === updated.chatId && row.threadId === updated.threadId)) {
+        throw new RouteConflictError("\u4FDD\u5B58\u65F6\u8BDD\u9898\u5DF2\u6709\u5176\u4ED6\u7ED1\u5B9A");
+      }
+      await this.storage.set(STORAGE_KEYS.threadSessions, [updated, ...rest].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 500));
+      return updated;
+    });
+    this.tail = run.then(() => {
+    }, () => {
+    });
+    return run;
+  }
+};
+
 // src/user-poller.ts
 var UserPollSource = class {
   constructor(options) {
@@ -101947,9 +102012,9 @@ var UserPollSource = class {
         if (isFirst && this.options.seed) {
           const seed = this.options.seed;
           jobs.push(async () => {
-            const initial = await this.options.cli.list(rule, now - 12e4);
+            const initial = await this.options.cli.list(rule, now - 12e4, void 0, this.options.logDrop);
             if (this.stopped) return;
-            await seed(initial.filter((m) => (m.minuteStart ?? m.createTime ?? Infinity) <= now).map((m) => m.messageId));
+            await seed(initial.filter((m) => this.validRow(m) && (m.minuteStart ?? m.createTime ?? Infinity) <= now).map((m) => m.messageId));
             if (this.stopped) return;
             cursors[key] = cursor;
             jobs.push(...threadJobs);
@@ -101987,16 +102052,25 @@ var UserPollSource = class {
     this.backoff = error === "rate_limit" ? Math.min(3e5, Math.max(3e4, this.backoff * 2)) : 0;
     return Math.max(interval, this.backoff, this.idle >= 3 ? 25e3 : 0);
   }
+  validRow(message) {
+    if (validRoute(message.messageId, message.rootId, message.threadId)) return true;
+    this.options.logDrop?.("invalid_route");
+    return false;
+  }
   async read(rule, since, session) {
-    const { cli, accept, botOpenId, config } = this.options;
-    const messages = await cli.list(rule, since, session?.threadId || session?.rootMessageId);
+    const { cli, accept, botOpenId, config, logDrop } = this.options;
+    const messages = await cli.list(rule, since, session?.threadId || session?.rootMessageId, logDrop);
     let pending = false;
     let active = false;
     for (const message of messages) {
       if (this.stopped) break;
-      if (message.senderId !== config.ownerOpenId || message.senderType !== "user" || !message.createTime || message.createTime < since) continue;
+      if (!this.validRow(message) || message.senderId !== config.ownerOpenId || message.senderType !== "user" || !message.createTime || message.createTime < since) continue;
       if (session) {
-        if (message.messageId === session.rootMessageId || message.threadId && session.threadId && message.threadId !== session.threadId) continue;
+        if (message.messageId === session.rootMessageId) continue;
+        if (message.rootId && message.rootId !== session.rootMessageId || message.threadId && session.threadId && message.threadId !== session.threadId) {
+          logDrop?.("route_conflict");
+          continue;
+        }
         message.rootId = session.rootMessageId;
         message.threadId ||= session.threadId;
       }
@@ -102004,10 +102078,18 @@ var UserPollSource = class {
       const mention = bot && message.mentions?.find((m) => m.openId === bot);
       if (mention) mention.isBot = true;
       message.mentionedBot = !!mention;
-      const decision = await accept(message);
+      let decision;
+      try {
+        decision = await accept(message);
+      } catch (error) {
+        if (!(error instanceof RouteConflictError)) throw error;
+        logDrop?.("route_conflict");
+        continue;
+      }
       if (this.stopped) break;
       if (decision.allowed) active = true;
       else if (decision.reason === "pending") pending = true;
+      else if (decision.reason === "invalid_route") logDrop?.(decision.reason);
     }
     return { active, pending };
   }
@@ -108051,53 +108133,6 @@ var import_node_sdk2 = __toESM(require_lib2(), 1);
 
 // src/delivery.ts
 import { createHash as createHash2 } from "node:crypto";
-
-// src/thread-session.ts
-function threadKey(s) {
-  return JSON.stringify([s.appId, s.chatId, s.rootMessageId]);
-}
-var ThreadSessions = class {
-  constructor(storage) {
-    this.storage = storage;
-  }
-  storage;
-  async all() {
-    const rows = await this.storage.get(STORAGE_KEYS.threadSessions);
-    if (!Array.isArray(rows)) return [];
-    return rows.filter((s) => typeof s?.appId === "string" && typeof s.botName === "string" && typeof s.rootMessageId === "string" && s.rootMessageId && typeof s.chatId === "string" && s.chatId && typeof s.ownerId === "string" && s.ownerId && typeof s.personal === "boolean" && (s.threadId === void 0 || typeof s.threadId === "string") && (s.orcaChatId === null || typeof s.orcaChatId === "string") && Number.isFinite(s.createdAt) && Number.isFinite(s.lastActiveAt) && ["user", "bot", "owner-dm"].includes(s.replyAs) && ["active", "paused"].includes(s.status));
-  }
-  async find(appId, chatId, root, threadId) {
-    const rows = (await this.all()).filter((s) => s.appId === appId && s.chatId === chatId);
-    const byThread = threadId && rows.find((s) => s.threadId === threadId);
-    const byRoot = rows.find((s) => s.rootMessageId === root);
-    if (byRoot && (byThread && byThread !== byRoot || byRoot.threadId && threadId && byRoot.threadId !== threadId)) {
-      throw new Error("\u8BDD\u9898\u4E0E\u6839\u6D88\u606F\u7ED1\u5B9A\u51B2\u7A81\uFF0C\u5DF2\u62D2\u7EDD\u5904\u7406");
-    }
-    return byThread || byRoot;
-  }
-  tail = Promise.resolve();
-  // 仅合并本次变动的字段，避免并行回执覆盖 /new 或熔断状态。
-  save(session, patch = {}) {
-    const run = this.tail.then(async () => {
-      const rows = await this.all();
-      const key = threadKey(session);
-      const current = rows.find((row) => threadKey(row) === key);
-      const updated = { ...current ?? session, ...patch };
-      const rest = rows.filter((row) => threadKey(row) !== key);
-      if (updated.threadId && rest.some((row) => row.appId === updated.appId && row.chatId === updated.chatId && row.threadId === updated.threadId)) {
-        throw new Error("\u8BDD\u9898\u5DF2\u6709\u5176\u4ED6\u7ED1\u5B9A");
-      }
-      await this.storage.set(STORAGE_KEYS.threadSessions, [updated, ...rest].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 500));
-      return updated;
-    });
-    this.tail = run.then(() => {
-    }, () => {
-    });
-    return run;
-  }
-};
-
-// src/delivery.ts
 function neutralizeMentions(text) {
   return text.replace(/<\/?at\b/gi, (tag) => "\uFF1C" + tag.slice(1)).replace(/@all\b/gi, "\uFF20all");
 }
@@ -108152,6 +108187,9 @@ var Delivery = class {
           }
           receipt = { messageId: result.data.message_id, threadId: result.data.thread_id };
         }
+        if (!validRouteId(receipt.messageId) || receipt.threadId !== void 0 && !validRouteId(receipt.threadId)) {
+          throw new Error("\u8BDD\u9898\u56DE\u6267 ID \u65E0\u6548\uFF0C\u5DF2\u505C\u6B62\u53D1\u9001");
+        }
         if (receipt.threadId && receipt.threadId !== session.threadId) {
           if (session.threadId) throw new Error("\u8BDD\u9898\u56DE\u6267\u4E0E\u7ED1\u5B9A\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62\u53D1\u9001");
           await mappings.threads.save(session, { threadId: receipt.threadId });
@@ -108164,15 +108202,15 @@ var Delivery = class {
           payload,
           target.replyTo ? { replyTo: target.replyTo } : void 0
         );
-        if (result && typeof result === "object" && "messageId" in result && typeof result.messageId === "string") receipt.messageId = result.messageId;
+        if (result && typeof result === "object" && "messageId" in result && validRouteId(result.messageId)) receipt.messageId = result.messageId;
         if (result && typeof result === "object" && "chunkIds" in result && Array.isArray(result.chunkIds)) {
-          chunks = result.chunkIds.filter((id) => typeof id === "string");
+          chunks = result.chunkIds.filter(validRouteId);
         }
       }
       return receipt;
     } finally {
       try {
-        await mappings.messages.finish(uuid, receipt.messageId, chunks);
+        await mappings.messages.finish(uuid, validRouteId(receipt.messageId) ? receipt.messageId : void 0, chunks);
       } catch (error) {
         this.ports.log("\u4FDD\u5B58\u6295\u9012\u56DE\u6267\u5931\u8D25\uFF1A" + (error instanceof Error ? error.message : "\u5B58\u50A8\u5F02\u5E38"));
       }
@@ -109941,12 +109979,14 @@ var Bridge = class {
     if (this.stopped) return { allowed: false, reason: "stale" };
     const config = this.getConfig();
     const now = this.now();
-    if (!message.messageId || message.content?.trimStart().startsWith("[Orca \xB7 ") || this.dedup.has(message.messageId, now)) return { allowed: false, reason: "duplicate" };
+    if (!validRoute(message.messageId, message.rootId, message.threadId)) {
+      return { allowed: false, reason: "invalid_route" };
+    }
+    if (message.content?.trimStart().startsWith("[Orca \xB7 ") || this.dedup.has(message.messageId, now)) return { allowed: false, reason: "duplicate" };
     const original = message;
     const fromPoller = message.source === "user";
     const rule = config.personalChats.find((r) => r.chatId === message.chatId && r.chatType === message.chatType);
-    const root = message.rootId || message.messageId;
-    const bound = message.rootId || message.threadId ? await this.mappings.threads.find(config.appId, message.chatId, root, message.threadId) : void 0;
+    const bound = message.rootId || message.threadId ? await this.mappings.threads.find(config.appId, message.chatId, message.rootId, message.threadId) : void 0;
     if (bound && (bound.ownerId !== message.senderId || bound.personal && (!rule || !config.personalSelfAtEnabled || config.ownerOpenId !== bound.ownerId))) {
       return { allowed: false, reason: "not_owner" };
     }
@@ -109978,7 +110018,7 @@ var Bridge = class {
       message = { ...message, session: bound ?? {
         appId: config.appId,
         chatId: message.chatId,
-        rootMessageId: root,
+        rootMessageId: message.rootId || message.messageId,
         ...message.threadId ? { threadId: message.threadId } : {},
         botName,
         orcaChatId: null,
@@ -110029,6 +110069,9 @@ var Bridge = class {
       }
       if (this.stopped) return { allowed: false, reason: "stale" };
       reserved = false;
+    } catch (error) {
+      if (error instanceof OwnerConflictError) return { allowed: false, reason: "not_owner" };
+      throw error;
     } finally {
       if (reserved) {
         try {
@@ -111342,6 +111385,7 @@ var FeishuBridgeRuntime = class {
   connectChain = Promise.resolve({ ok: true });
   disposed = false;
   loggedDrop = 0;
+  routeDrops = new Deduper(6e4);
   constructor(orca) {
     this.orca = orca;
     const storage = {
@@ -111687,6 +111731,7 @@ var FeishuBridgeRuntime = class {
           }
         },
         accept: (message) => bridge.handleMessage(message),
+        logDrop: (reason) => this.logDrop(reason),
         seed: (ids) => this.mappings.messages.seed(ids),
         status: (error) => this.setPollStatus(error)
       });
@@ -111820,7 +111865,8 @@ var FeishuBridgeRuntime = class {
   }
   onMessage(channel, message) {
     if (this.disposed || !this.bridge || this.outbound !== channel) return;
-    if (!message?.messageId || !message.chatId) return;
+    if (!message?.chatId) return;
+    if (!validRoute(message.messageId, message.rootId, message.threadId)) return this.logDrop("invalid_route");
     try {
       const identity = channel.getBotIdentity();
       if (identity?.openId && message.senderId === identity.openId) return;
@@ -111837,7 +111883,10 @@ var FeishuBridgeRuntime = class {
       if (decision && !decision.allowed && decision.reason !== "duplicate" && decision.reason !== "pending") {
         this.logDrop(decision.reason);
       }
-    })().catch((error) => this.log(`\u6D88\u606F\u5904\u7406\u5F02\u5E38\uFF1A${describeError2(error)}`));
+    })().catch((error) => {
+      if (error instanceof RouteConflictError) this.logDrop("route_conflict");
+      else this.log(`\u6D88\u606F\u5904\u7406\u5F02\u5E38\uFF1A${describeError2(error)}`);
+    });
   }
   async resolveChatName(channel, chatId) {
     if (this.chatNames.has(chatId)) return this.chatNames.get(chatId);
@@ -111876,8 +111925,12 @@ var FeishuBridgeRuntime = class {
     await this.getRefusedRecorder().record(refused);
   }
   logDrop(reason) {
-    if (this.loggedDrop >= 50) return;
-    this.loggedDrop += 1;
+    if (reason === "invalid_route" || reason === "route_conflict") {
+      if (!this.routeDrops.first(reason)) return;
+    } else {
+      if (this.loggedDrop >= 50) return;
+      this.loggedDrop += 1;
+    }
     this.log(`\u4E22\u5F03\u6D88\u606F\uFF1A${reason}`);
   }
   /** Removes every secret seen this run from text shown in UI/log surfaces. */

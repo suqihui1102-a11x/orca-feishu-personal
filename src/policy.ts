@@ -23,6 +23,7 @@ export type RefusalReason =
   | 'empty_text'
   | 'stale'
   | 'duplicate'
+  | 'invalid_route'
   | 'pending'
   | 'paused'
   | 'not_owner'
