@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { mockHost, mountWorker } from 'orca/testing'
-import type { ActionResult } from '../src/protocol'
+import type { ActionResult, StatusView } from '../src/protocol'
 import type { QrRegisterOptions, QrRegisterResult } from '../src/qr'
 
 /** The QR flow's side effects, replaced so tests never open a browser or a connection. */
@@ -404,6 +404,10 @@ test('worker logs redact secrets before sanitizing', async () => {
     }
     assert.equal(started.ok, false)
 
+    assert.match(JSON.stringify(started), /upstream echoed \[已隐藏\]/)
+    assert.match(JSON.stringify(worker.posts), /upstream echoed \[已隐藏\]/)
+    assert.doesNotMatch(JSON.stringify([started, worker.posts, worker.logs, host.callsOf('statusBar.update')]),
+      /log-secret-value/)
     const line = worker.logs.find((entry) => entry.includes('二维码授权失败'))
     assert.ok(line, 'expected a QR failure log line')
     assert.equal(line.includes('log-secret-value'), false)
@@ -411,6 +415,61 @@ test('worker logs redact secrets before sanitizing', async () => {
   } finally {
     await worker.deactivate()
     main.resetQrRuntimeOverrides()
+  }
+})
+
+test('只有密钥没有 App ID 时，扫码异常在截断前脱敏并保留网络诊断', async () => {
+  const secret = 'synthetic-marker-credential'
+  main.setQrRuntimeOverrides({
+    register: async () => {
+      throw new Error('network ' + 'x'.repeat(278) + secret + ' '.repeat(2) + 'y'.repeat(300))
+    }
+  })
+  const host = mockHost({ secrets: { appSecret: secret } })
+  const worker = await mountWorker(main, { host })
+  try {
+    const result = await worker.request('qr.start', { domain: 'feishu' }) as ActionResult
+    assert.equal(result.ok, false)
+    assert.match(result.error!, /^network x+\[已隐藏\] y+…$/)
+    assert.equal(result.error!.length, 301)
+    const update = worker.posts.find(p => p.event === 'qr.update')?.payload as { error: string }
+    assert.equal(update.error, result.error)
+    assert.doesNotMatch(JSON.stringify([result, worker.posts, worker.logs, host.callsOf('statusBar.update'),
+      await worker.request('status.get')]), /synthetic/)
+  } finally {
+    await worker.deactivate()
+    main.resetQrRuntimeOverrides()
+  }
+})
+
+test('手动与扫码写入失败不透出异常或新密钥，密钥库不可用有明确说明', async () => {
+  for (const status of ['os-keyring', 'unavailable']) {
+    const secret = 'synthetic-unpersisted-value'
+    main.setQrRuntimeOverrides({
+      register: async () => ({ client_id: 'cli_example', client_secret: secret })
+    })
+    const host = mockHost({ results: {
+      'secrets.protection': { status },
+      'secrets.set': () => { throw new Error('unsafe detail ' + secret) }
+    } })
+    const worker = await mountWorker(main, { host })
+    try {
+      const manual = await worker.request('secret.set', { value: secret }) as ActionResult
+      const start = await worker.request('qr.start', { domain: 'feishu' })
+      await waitFor(() => worker.posts.some(p => p.event === 'qr.update' &&
+        (p.payload as { status: string }).status === 'error'))
+      const expected = status === 'unavailable' ? /系统密钥库不可用/ : /请检查系统密钥库/
+      assert.equal(manual.ok, false)
+      assert.match(manual.error!, expected)
+      assert.match(JSON.stringify(worker.posts), expected)
+      assert.equal(host.callsOf('secrets.set').length, status === 'unavailable' ? 0 : 2)
+      assert.doesNotMatch(JSON.stringify([manual, start, worker.posts, worker.logs,
+        host.callsOf('statusBar.update'), await worker.request('status.get')]), /unsafe detail|synthetic/)
+      assert.equal(host.data().secrets.appSecret, undefined)
+    } finally {
+      await worker.deactivate()
+      main.resetQrRuntimeOverrides()
+    }
   }
 })
 
@@ -424,6 +483,77 @@ test('qr.cancel is safe for a session that is not open', async () => {
     await worker.deactivate()
   }
 })
+
+test('限流恢复即清除，成功读取不会清掉发送权限错误，直到本人发送成功',
+  { skip: process.platform === 'win32' }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'poll-status-'))
+    const path = process.env.PATH
+    const startedAt = Date.now() - 10_000
+    const key = JSON.stringify(['', 'ou_owner_example', 'oc_group_example', 'group'])
+    const host = mockHost({ storage: { personalCursors: { [key]: { start: startedAt, at: startedAt } } } })
+    const worker = await mountWorker(main, { host })
+    try {
+      const timers = t.mock.method(globalThis, 'setTimeout')
+      const schedule = () => timers.mock.calls.filter(c => c.arguments[1] === 8000 || c.arguments[1] === 30_000).at(-1)
+      // 直接执行已调度的下一轮，保留真实的子进程和回执处理。
+      const advance = async () => {
+        const next = schedule()!
+        clearTimeout(next.result)
+        await (next.arguments[0] as () => Promise<void>)()
+      }
+      const status = async (error: string | null) => {
+        const view = await worker.request('status.get') as StatusView
+        assert.equal(view.pollerState, error ? 'error' : 'running')
+        assert.equal(view.pollerError, error)
+        const tooltip = (host.callsOf('statusBar.update') as { tooltip: string }[]).at(-1)!.tooltip
+        assert.ok(tooltip.includes(error ? 'User Poller error · ' + error : 'User Poller running · Bot'))
+      }
+      const cli = join(dir, 'lark-cli')
+      const respond = (id = '') => {
+        const messages = id ? [{ message_id: id, create_time: Date.now(), msg_type: 'text',
+          sender: { id: 'ou_owner_example', sender_type: 'user' }, content: '@_user_1 /status',
+          mentions: [{ key: '@_user_1', id: 'ou_owner_example' }] }] : []
+        const reply = id === 'om_blocked' ? { ok: false, error: { type: 'missing_scope' } }
+          : { ok: true, identity: 'user', data: { message_id: 'om_sent' } }
+        writeFileSync(cli, `#!/bin/sh
+case "$2" in
+  +chat-messages-list) echo '${JSON.stringify({ ok: true, identity: 'user', data: { messages } })}' ;;
+  +messages-reply) echo '${JSON.stringify(reply)}' ;;
+  *) exit 1 ;;
+esac
+`)
+      }
+      writeFileSync(cli, `#!/bin/sh
+echo '{"ok":false,"error":{"type":"rate_limit"}}'
+`, { mode: 0o700 })
+      process.env.PATH = dir
+      await worker.request('config.save', {
+        ...EMPTY_CONFIG, botName: 'TestBot', personalSelfAtEnabled: true, ownerOpenId: 'ou_owner_example',
+        personalChats: [{ chatId: 'oc_group_example', chatType: 'group', replyAs: 'user', followUp: 'owner' }]
+      })
+      await waitFor(() => schedule()?.arguments[1] === 30_000)
+      await status('rate_limit')
+      respond()
+      await advance()
+      await status(null)
+      respond('om_blocked')
+      await advance()
+      await waitFor(() => worker.logs.some(line => line.includes('missing_scope')))
+      await status('missing_scope im:message.send_as_user')
+      respond()
+      await advance()
+      await status('missing_scope im:message.send_as_user')
+      respond('om_allowed')
+      await advance()
+      await waitFor(() => JSON.stringify(host.data().storage.messageState).includes('om_sent'))
+      await status(null)
+    } finally {
+      await worker.deactivate()
+      if (path === undefined) delete process.env.PATH
+      else process.env.PATH = path
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 
 test('Bot WS 未连接时用户轮询仍能处理 /status，子进程只使用临时目录里的假 CLI',
   { skip: process.platform === 'win32' }, async () => {

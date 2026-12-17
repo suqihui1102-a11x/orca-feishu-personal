@@ -1966,31 +1966,35 @@ ${value}` : value;
       },
       [commitConfig, commitDraft]
     );
-    h2(() => {
-      let mounted = true;
-      void (async () => {
-        try {
-          const [configView, statusView] = await Promise.all([
-            request("config.get"),
-            request("status.get")
-          ]);
-          if (!mounted) return;
-          resetFromServer(configView);
-          setStatus(statusView);
-          setView(configView.personalSelfAtEnabled ? "settings" : decideView(configView));
-          setAuthMethod(configView.appId.trim() ? "\u5DF2\u914D\u7F6E" : "\u672A\u914D\u7F6E");
-          setLoading(false);
-          await refreshBots(false);
-        } catch (error) {
-          if (!mounted) return;
-          setLoadError(describeError(error));
-          setLoading(false);
-        }
-      })();
-      return () => {
-        mounted = false;
-      };
+    const mounted = A2(false);
+    const loadInitial = q2(async () => {
+      setLoadError(null);
+      setLoading(true);
+      try {
+        const [configView, statusView] = await Promise.all([
+          request("config.get"),
+          request("status.get")
+        ]);
+        if (!mounted.current) return;
+        resetFromServer(configView);
+        setStatus(statusView);
+        setView(configView.personalSelfAtEnabled ? "settings" : decideView(configView));
+        setAuthMethod(configView.appId.trim() ? "\u5DF2\u914D\u7F6E" : "\u672A\u914D\u7F6E");
+        setLoading(false);
+        await refreshBots(false);
+      } catch (error) {
+        if (!mounted.current) return;
+        setLoadError(describeError(error));
+        setLoading(false);
+      }
     }, [resetFromServer, refreshBots]);
+    h2(() => {
+      mounted.current = true;
+      void loadInitial();
+      return () => {
+        mounted.current = false;
+      };
+    }, [loadInitial]);
     h2(() => {
       const frame2 = frameApi();
       if (!frame2) return;
@@ -2140,13 +2144,16 @@ ${value}` : value;
             const newer = dirtyPersonalFields(draftRef.current, clicked);
             commitDraft({ ...draftRef.current, ...personalFields(configRef.current), ...newer });
           },
-          onFailure: (message) => setSettingsError(message)
+          onFailure: (message) => {
+            setSettingsError(message);
+            showToast(message, "danger");
+          }
         }
       ).finally(() => {
         savingTextRef.current = false;
         setSavingText(false);
       });
-    }, [commitDraft, enqueueSave]);
+    }, [commitDraft, enqueueSave, showToast]);
     const revertText = q2(() => {
       commitDraft(revertTextDraft(draftRef.current, configRef.current));
     }, [commitDraft]);
@@ -2417,7 +2424,10 @@ ${value}` : value;
         /* @__PURE__ */ u3(Skeleton, { width: "100%", height: "92px" }),
         /* @__PURE__ */ u3(Skeleton, { width: "100%", height: "180px" }),
         /* @__PURE__ */ u3(Skeleton, { width: "82%", height: "120px" })
-      ] }) : loadError ? /* @__PURE__ */ u3(Alert, { children: loadError }) : view === "setup" ? /* @__PURE__ */ u3(
+      ] }) : loadError ? /* @__PURE__ */ u3("div", { class: "stack", children: [
+        /* @__PURE__ */ u3(Alert, { children: loadError }),
+        /* @__PURE__ */ u3("button", { type: "button", class: "btn", onClick: () => void loadInitial(), children: "\u91CD\u8BD5" })
+      ] }) : view === "setup" ? /* @__PURE__ */ u3(
         Setup,
         {
           config,

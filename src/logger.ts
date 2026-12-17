@@ -45,11 +45,11 @@ function readField(value: object, key: string): unknown {
   }
 }
 
-function scrubSecrets(text: string, secrets: readonly string[]): string {
+export function scrubSecrets(text: string, secrets: readonly string[], replacement = REDACTED): string {
   let result = text
   for (const secret of secrets) {
     if (secret.length === 0) continue
-    result = result.split(secret).join(REDACTED)
+    result = result.split(secret).join(replacement)
   }
   // A stringified body can still reach us as part of a message. Remove the
   // value of the usual credential keys even when we were not given the secret.

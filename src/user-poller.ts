@@ -64,7 +64,8 @@ export class UserPollSource {
       const jobs: Array<() => Promise<void>> = []
       const recent = (await threads.all()).filter(s => s.appId === config.appId &&
         s.ownerId === config.ownerOpenId && s.replyAs !== 'owner-dm' && !!s.threadId &&
-        s.lastActiveAt >= now - 86_400_000 && config.personalChats.some(r => r.chatId === s.chatId))
+        s.lastActiveAt >= now - 86_400_000 && config.personalChats.some(r =>
+          r.chatId === s.chatId && (!s.personal || r.replyAs === s.replyAs)))
         .sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 20)
       if (this.stopped) return interval
       for (const rule of config.personalChats) {

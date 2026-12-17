@@ -141,6 +141,9 @@ test('轮询首次无历史、重叠 90 秒、重启最多回补 5 分钟，空�
   assert.equal(await restarted.poll(), 30_000)
   assert.equal(await restarted.poll(), 60_000)
   assert.equal(errors.at(-1), 'rate_limit')
+  throttled = false
+  assert.equal(await restarted.poll(), 25_000)
+  assert.equal(errors.at(-1), null)
 })
 
 test('CLI 解码和首次 seed 拒绝非法路由 ID，缺少可选字段的行仍可入库', async () => {
@@ -232,6 +235,11 @@ test('轮询并发最多两路，只取白名单内最近 24 小时的 20 个活
   const [latest] = await threads.all()
   for (let i = 0; i < 20; i++) await threads.save({
     ...latest, rootMessageId: 'private_' + i, threadId: 'private_thread_' + i, replyAs: 'owner-dm', lastActiveAt: now
+  })
+  // 最近的旧 Bot 身份不能占用当前本人身份的 20 个名额。
+  for (let i = 0; i < 20; i++) await threads.save({
+    ...latest, chatId: rule.chatId, rootMessageId: 'old_' + i, threadId: 'old_thread_' + i,
+    replyAs: 'bot', lastActiveAt: now
   })
   let current = 0
   let max = 0

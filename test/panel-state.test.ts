@@ -1,4 +1,5 @@
-// Pure HTML-panel state: no Preact, no DOM, no Orca test host.
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { ConfigView, QrUpdateEvent } from '../src/protocol'
@@ -45,6 +46,86 @@ const CONFIG: ConfigView = {
   replyTimeoutMinutes: 2,
   hasSecret: true
 }
+
+test('初始加载失败可重试，显式保存被拒时保留草稿、页内错误和 danger toast', async t => {
+  // 运行实际面板产物，只模拟 Preact 挂载和点击所需的 DOM 与宿主请求。
+  class Element extends EventTarget {
+    childNodes: Element[] = []
+    parentNode?: Element
+    style = {}
+    onclick = null
+    attributes = new Map<string, string>()
+    constructor(readonly localName: string, public data = '') { super() }
+    get nextSibling(): Element | undefined {
+      const siblings = this.parentNode?.childNodes
+      return siblings?.[siblings.indexOf(this) + 1]
+    }
+    get text(): string { return this.data || this.childNodes.map(c => c.text).join('') }
+    all(): Element[] { return [this, ...this.childNodes.flatMap(c => c.all())] }
+    setAttribute(key: string, value: string) { this.attributes.set(key, value) }
+    removeAttribute(key: string) { this.attributes.delete(key) }
+    replaceChildren() { this.childNodes = [] }
+    removeChild(child: Element) {
+      this.childNodes.splice(this.childNodes.indexOf(child), 1)
+      child.parentNode = undefined
+    }
+    insertBefore(child: Element, before: Element | null) {
+      child.parentNode?.removeChild(child)
+      child.parentNode = this
+      this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, child)
+      return child
+    }
+  }
+  const root = new Element('div')
+  const calls: string[] = []
+  const refused = '请填写有效且不重复的 chat_id 和完整规则。'
+  const plugin = {
+    on() { return { dispose() {} } },
+    async request(name: string) {
+      calls.push(name)
+      if (name === 'config.get' && calls.length === 1) throw new Error('读取配置失败')
+      if (name === 'config.get') return CONFIG
+      if (name === 'status.get') return { state: 'disconnected' }
+      if (name === 'bots.list') return { bots: [] }
+      if (name === 'config.save') return { ok: false, error: refused }
+      throw new Error(name)
+    }
+  }
+  runInNewContext(readFileSync(new URL('../dist/panel.js', import.meta.url), 'utf8'), {
+    document: {
+      getElementById: () => root,
+      createElementNS: (_: string, name: string) => new Element(name),
+      createTextNode: (text: string) => new Element('#text', text)
+    },
+    window: Object.assign(new EventTarget(), { orca: { plugin, on() {} } }),
+    setTimeout(fn: () => void, delay: number) {
+      const timer = setTimeout(fn, delay)
+      t.after(() => clearTimeout(timer))
+      return timer
+    },
+    clearTimeout
+  })
+  const click = async (text: string) => {
+    const button = root.all().find(e => e.localName === 'button' && e.text === text)
+    assert.ok(button, text)
+    button.dispatchEvent(new Event('click'))
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  for (let i = 0; i < 100 && !calls.length; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.ok(root.text.includes('读取配置失败'))
+  await click('重试')
+  assert.deepEqual(calls, ['config.get', 'status.get', 'config.get', 'status.get', 'bots.list'])
+  assert.ok(!root.text.includes('读取配置失败'))
+  await click('个人自 @')
+  await click('添加会话')
+  await click('保存更改')
+  assert.equal(calls.at(-1), 'config.save')
+  assert.ok(root.text.includes('保存更改'))
+  assert.equal(root.all().find(e => e.attributes.get('role') === 'alert')?.text, refused)
+  const toast = root.all().find(e => e.attributes.get('class')?.includes('toast-danger'))
+  assert.equal(toast?.text, refused)
+  assert.match(toast!.attributes.get('class')!, /toast-lifted/)
+})
 
 test('decideView needs both an app id and a stored secret', () => {
   assert.equal(decideView({ appId: '', hasSecret: false }), 'setup')

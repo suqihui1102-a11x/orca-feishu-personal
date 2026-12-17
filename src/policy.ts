@@ -78,6 +78,18 @@ export function isAllowlistRefusal(reason: RefusalReason): boolean {
   return ALLOWLIST_REASONS.has(reason)
 }
 
+export function sessionAuthorizationError(
+  session: NonNullable<IncomingMessage['session']>, chatType: IncomingMessage['chatType'], config: BridgeConfig
+): string | null {
+  if (session.appId !== config.appId) return '会话授权已变更，已停止投递'
+  if (!session.personal) return null
+  const rule = config.personalChats.find(r => r.chatId === session.chatId && r.chatType === chatType)
+  if (!config.personalSelfAtEnabled || config.ownerOpenId !== session.ownerId || !rule) {
+    return '会话授权已变更，已停止投递'
+  }
+  return rule.replyAs === session.replyAs ? null : '回复身份已更改，请重新自 @ 发起新话题。'
+}
+
 export function personalTrigger(
   message: IncomingMessage, config: BridgeConfig, rule: PersonalChatRule, bound: boolean
 ): { content: string; automatic: boolean } | null {
