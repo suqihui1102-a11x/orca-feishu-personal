@@ -132,8 +132,11 @@ function QrForm({
         只写入系统密钥库，扫码人的 open_id 会自动加入 DM 白名单。
       </p>
 
-      <div class="inline-controls">
-        <Field label="开放平台" htmlFor="qr-domain" hint="扫码创建到哪个开放平台。">
+      <div class="field">
+        <label class="field-label" for="qr-domain">
+          开放平台
+        </label>
+        <div class="inline-controls">
           <div class="select-wrap">
             <select
               class="select"
@@ -149,13 +152,14 @@ function QrForm({
             </select>
             <Chevron />
           </div>
-        </Field>
-        <div class="inline-action">
-          <button type="button" class="btn btn-primary" disabled={busy || qr.busy} onClick={onStartQr}>
-            {qr.busy ? '正在生成…' : '生成授权链接'}
-          </button>
-          <StatusPill tone={QR_STATUS_TONE[qr.status]}>{QR_STATUS_LABEL[qr.status]}</StatusPill>
+          <div class="inline-action">
+            <button type="button" class="btn btn-primary" disabled={busy || qr.busy} onClick={onStartQr}>
+              {qr.busy ? '正在生成…' : '生成授权链接'}
+            </button>
+            <StatusPill tone={QR_STATUS_TONE[qr.status]}>{QR_STATUS_LABEL[qr.status]}</StatusPill>
+          </div>
         </div>
+        <p class="field-hint">扫码创建到哪个开放平台。</p>
       </div>
 
       {qr.error ? <Alert>{qr.error}</Alert> : null}
