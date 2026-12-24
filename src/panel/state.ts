@@ -50,6 +50,8 @@ export interface DraftConfig extends PersonalConfig {
   groupReplyMode: GroupReplyMode
   /** Names ticked in the routing allowlist. */
   routableBots: string[]
+  /** Names excluded from receiving `/meet` Feishu meeting context. */
+  meetingExcludedBots: string[]
   onItReaction: boolean
   showProgress: boolean
   replyTimeoutMinutes: number
@@ -67,9 +69,15 @@ export type DiscreteDraftKey =
   | 'groupsEnabled'
   | 'groupReplyMode'
   | 'routableBots'
+  | 'meetingExcludedBots'
   | 'onItReaction'
   | 'showProgress'
   | 'replyTimeoutMinutes'
+
+/** 普通自动保存允许提交的离散字段（类型层禁止误传会议隔离名单，必须走增量 delta 接口）。 */
+export type AutoSavePatch = Partial<
+  Pick<DraftConfig, Exclude<DiscreteDraftKey, 'meetingExcludedBots'>>
+>
 
 export const TEXT_DRAFT_KEYS: readonly TextDraftKey[] = [
   'dmAllowlist',
@@ -82,6 +90,7 @@ export const DISCRETE_DRAFT_KEYS: readonly DiscreteDraftKey[] = [
   'groupsEnabled',
   'groupReplyMode',
   'routableBots',
+  'meetingExcludedBots',
   'onItReaction',
   'showProgress',
   'replyTimeoutMinutes'
@@ -125,14 +134,20 @@ export function draftFromConfig(config: ConfigView): DraftConfig {
     groupSenderAllowlist: idsToText(config.groupSenderAllowlist),
     groupReplyMode: config.groupReplyMode,
     routableBots: [...config.routableBots],
+    meetingExcludedBots: [...config.meetingExcludedBots],
     onItReaction: config.onItReaction,
     showProgress: config.showProgress,
     replyTimeoutMinutes: config.replyTimeoutMinutes
   }
 }
 
-/** Splits a textarea into ids: trims, drops blanks and `#` comments, dedupes. */
+const parsedIdLinesCache = new Map<string, readonly string[]>()
+const MAX_ID_LINES_CACHE = 16
+
+/** Splits a textarea into ids: trims, drops blanks and `#` comments, dedupes (memoized by raw text). */
 export function parseIdLines(text: string): string[] {
+  const hit = parsedIdLinesCache.get(text)
+  if (hit) return [...hit]
   const seen = new Set<string>()
   const out: string[] = []
   for (const raw of text.split(/\r?\n/)) {
@@ -142,7 +157,12 @@ export function parseIdLines(text: string): string[] {
     seen.add(value)
     out.push(value)
   }
-  return out
+  if (parsedIdLinesCache.size >= MAX_ID_LINES_CACHE) {
+    const oldest = parsedIdLinesCache.keys().next().value
+    if (oldest !== undefined) parsedIdLinesCache.delete(oldest)
+  }
+  parsedIdLinesCache.set(text, out)
+  return [...out]
 }
 
 export function idsToText(ids: readonly string[]): string {
@@ -179,6 +199,7 @@ export function draftToInput(draft: DraftConfig, personal: Partial<PersonalConfi
     groupSenderAllowlist: parseIdLines(draft.groupSenderAllowlist),
     groupReplyMode: draft.groupReplyMode,
     routableBots: draft.routableBots,
+    meetingExcludedBots: draft.meetingExcludedBots,
     onItReaction: draft.onItReaction,
     showProgress: draft.showProgress,
     replyTimeoutMinutes: draft.replyTimeoutMinutes
@@ -198,6 +219,7 @@ export function isConfigDirty(draft: DraftConfig, saved: ConfigView): boolean {
     !sameList(parseIdLines(draft.groupSenderAllowlist), saved.groupSenderAllowlist) ||
     draft.groupReplyMode !== saved.groupReplyMode ||
     !sameList(draft.routableBots, saved.routableBots) ||
+    !sameList(draft.meetingExcludedBots, saved.meetingExcludedBots) ||
     draft.onItReaction !== saved.onItReaction ||
     draft.showProgress !== saved.showProgress ||
     draft.replyTimeoutMinutes !== saved.replyTimeoutMinutes
@@ -253,17 +275,29 @@ export function buildDiscreteSaveInput(
   if (patch.groupsEnabled !== undefined) merged.groupsEnabled = patch.groupsEnabled
   if (patch.groupReplyMode !== undefined) merged.groupReplyMode = patch.groupReplyMode
   if (patch.routableBots !== undefined) merged.routableBots = [...patch.routableBots]
+  if (patch.meetingExcludedBots !== undefined) {
+    merged.meetingExcludedBots = [...patch.meetingExcludedBots]
+  }
   if (patch.onItReaction !== undefined) merged.onItReaction = patch.onItReaction
   if (patch.showProgress !== undefined) merged.showProgress = patch.showProgress
   if (patch.replyTimeoutMinutes !== undefined) {
     merged.replyTimeoutMinutes = patch.replyTimeoutMinutes
   }
-  return draftToInput(merged)
+  const input = draftToInput(merged)
+  // 未显式修改会议隔离名单时省略该字段，避免并发面板的自动保存覆盖另一面板刚加上的禁止项。
+  if (patch.meetingExcludedBots === undefined) delete input.meetingExcludedBots
+  return input
 }
 
 /** The explicit "save whitelist" request: everything the user sees, parsed. */
 export function buildTextSaveInput(saved: ConfigView, draft: DraftConfig): ConfigInput {
-  return { ...draftToInput(draft, dirtyPersonalFields(draft, saved)), appId: saved.appId, domain: saved.domain }
+  const input: ConfigInput = {
+    ...draftToInput(draft, dirtyPersonalFields(draft, saved)),
+    appId: saved.appId,
+    domain: saved.domain
+  }
+  delete input.meetingExcludedBots
+  return input
 }
 
 function addToList(list: readonly string[], id: string): string[] {
@@ -275,6 +309,7 @@ function addToList(list: readonly string[], id: string): string[] {
 /** Persists a refused id on top of the saved lists only, never the draft text. */
 export function buildRefusedSaveInput(saved: ConfigView, kind: DraftRefusedKind, id: string): ConfigInput {
   const input = draftToInput(draftFromConfig(saved))
+  delete input.meetingExcludedBots
   if (kind === 'dm') input.dmAllowlist = addToList(input.dmAllowlist, id)
   else if (kind === 'group-sender') input.groupSenderAllowlist = addToList(input.groupSenderAllowlist, id)
   else input.groupAllowlist = addToList(input.groupAllowlist, id)
@@ -332,6 +367,9 @@ export function mergeConfigIntoDraft(
   if (pendingDiscreteKeys.has('groupsEnabled')) merged.groupsEnabled = draft.groupsEnabled
   if (pendingDiscreteKeys.has('groupReplyMode')) merged.groupReplyMode = draft.groupReplyMode
   if (pendingDiscreteKeys.has('routableBots')) merged.routableBots = [...draft.routableBots]
+  if (pendingDiscreteKeys.has('meetingExcludedBots')) {
+    merged.meetingExcludedBots = [...draft.meetingExcludedBots]
+  }
   if (pendingDiscreteKeys.has('onItReaction')) merged.onItReaction = draft.onItReaction
   if (pendingDiscreteKeys.has('showProgress')) merged.showProgress = draft.showProgress
   if (pendingDiscreteKeys.has('replyTimeoutMinutes')) {
@@ -354,6 +392,8 @@ function discreteValueMatches(
       return draft.groupReplyMode === values.groupReplyMode
     case 'routableBots':
       return sameList(draft.routableBots, values.routableBots ?? [])
+    case 'meetingExcludedBots':
+      return sameList(draft.meetingExcludedBots, values.meetingExcludedBots ?? [])
     case 'onItReaction':
       return draft.onItReaction === values.onItReaction
     case 'showProgress':
@@ -388,6 +428,9 @@ export function rollbackDiscreteDraft(
         break
       case 'routableBots':
         next = { ...next, routableBots: [...saved.routableBots] }
+        break
+      case 'meetingExcludedBots':
+        next = { ...next, meetingExcludedBots: [...saved.meetingExcludedBots] }
         break
       case 'onItReaction':
         next = { ...next, onItReaction: saved.onItReaction }

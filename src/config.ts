@@ -53,6 +53,11 @@ export interface BridgeConfig extends PersonalConfig {
    */
   routableBots: string[]
   /**
+   * 禁止接收 `/meet` 飞书会议上下文的隔离 Bot 名单（如个人私域 Bot）；
+   * 仅拦截 `/meet` 派发与查询，不影响普通 `/<BotName>` 消息路由。
+   */
+  meetingExcludedBots: string[]
+  /**
    * Add the OnIt reaction to the triggering message while it is processed
    * (falling back to EYES / THUMBSUP when the tenant rejects it). On by default;
    * failures are logged and never block the turn.
@@ -73,6 +78,8 @@ export interface BridgeConfig extends PersonalConfig {
 export const STORAGE_KEYS = {
   config: 'config',
   mappings: 'mappings',
+  recentSessions: 'recentSessions',
+  meetingSessions: 'meetingSessions',
   lastRefused: 'lastRefused',
   messageState: 'messageState',
   threadSessions: 'threadSessions',
@@ -143,6 +150,7 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   personalPollIntervalSec: 8,
   personalChats: [],
   routableBots: [],
+  meetingExcludedBots: [],
   onItReaction: true,
   showProgress: false,
   replyTimeoutMinutes: REPLY_TIMEOUT_MINUTES.default
@@ -165,6 +173,32 @@ export function normalizeStringList(raw: unknown): string[] {
     }
   }
   return out
+}
+
+/** 归一化 Bot 名称列表：保留 `#` 开头的合法 Bot 名，仅去空白并按大小写不敏感去重。 */
+export function normalizeBotNameList(raw: unknown): string[] {
+  if (typeof raw === 'string') return normalizeBotNameList([raw])
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const value = item.trim()
+    if (!value) continue
+    const key = value.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(value)
+  }
+  return out
+}
+
+/** 按大小写不敏感增量增删单个 Bot 名称（供 Worker 与设置面板共用）。 */
+export function toggleBotName(list: readonly string[], botName: string, included: boolean): string[] {
+  const target = botName.trim()
+  if (!target) return [...list]
+  const rest = list.filter((name) => name.toLowerCase() !== target.toLowerCase())
+  return included ? [...rest, target] : rest
 }
 
 function asString(value: unknown): string {
@@ -212,6 +246,8 @@ export function normalizeConfig(raw: unknown): BridgeConfig {
     groupReplyMode: value.groupReplyMode === 'owner-dm' || value.groupReplyMode === 'thread'
       ? value.groupReplyMode : 'in-place',
     routableBots: normalizeStringList(value.routableBots).slice(0, MAX_ROUTABLE_BOTS),
+    // 会议隔离名单是安全禁止表，绝不截断，也不把 `#` 开头的 Bot 名误当注释丢弃。
+    meetingExcludedBots: normalizeBotNameList(value.meetingExcludedBots),
     // On by default. Only an explicit `false` turns the reaction off; an older
     // config (field absent) gets the new default, and a damaged value stays on.
     onItReaction: value.onItReaction !== false,

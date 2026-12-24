@@ -41,6 +41,7 @@ const CONFIG: ConfigView = {
   personalPollIntervalSec: 8,
   personalChats: [],
   routableBots: [],
+  meetingExcludedBots: [],
   onItReaction: true,
   showProgress: false,
   replyTimeoutMinutes: 2,
@@ -168,6 +169,7 @@ test('draftFromConfig and draftToInput round-trip normalized values', () => {
     personalPollIntervalSec: 8,
     personalChats: [],
     routableBots: [],
+    meetingExcludedBots: [],
     onItReaction: true,
     showProgress: false,
     replyTimeoutMinutes: 2
@@ -190,6 +192,7 @@ test('isConfigDirty compares trimmed ids and normalizes list text', () => {
   assert.equal(isConfigDirty({ ...draft, groupsEnabled: false }, CONFIG), true)
   assert.equal(isConfigDirty({ ...draft, groupReplyMode: 'owner-dm' }, CONFIG), true)
   assert.equal(isConfigDirty({ ...draft, routableBots: ['Other'] }, CONFIG), true)
+  assert.equal(isConfigDirty({ ...draft, meetingExcludedBots: ['Isolated'] }, CONFIG), true)
   assert.equal(isConfigDirty({ ...draft, onItReaction: false }, CONFIG), true)
   assert.equal(isConfigDirty({ ...draft, showProgress: true }, CONFIG), true)
   assert.equal(isConfigDirty({ ...draft, replyTimeoutMinutes: 5 }, CONFIG), true)
@@ -233,6 +236,7 @@ test('an auto-save request applies only its own patch onto the saved config', ()
   const input = buildDiscreteSaveInput(CONFIG, {
     botName: 'Other Bot',
     routableBots: ['Other Bot'],
+    meetingExcludedBots: ['Isolated Bot'],
     replyTimeoutMinutes: 7,
     // A stray text field in a patch must never reach the wire.
     dmAllowlist: 'ou_half'
@@ -242,7 +246,12 @@ test('an auto-save request applies only its own patch onto the saved config', ()
   assert.deepEqual(input.groupSenderAllowlist, ['ou_group'])
   assert.equal(input.botName, 'Other Bot')
   assert.deepEqual(input.routableBots, ['Other Bot'])
+  assert.deepEqual(input.meetingExcludedBots, ['Isolated Bot'])
   assert.equal(input.replyTimeoutMinutes, 7)
+  // 未修改 meetingExcludedBots 的自动保存、白名单保存与允许被拒 ID 均省略该字段，避免并发面板覆盖隔离名单。
+  assert.equal('meetingExcludedBots' in buildDiscreteSaveInput(CONFIG, { showProgress: true }), false)
+  assert.equal('meetingExcludedBots' in buildTextSaveInput(CONFIG, draftFromConfig(CONFIG)), false)
+  assert.equal('meetingExcludedBots' in buildRefusedSaveInput(CONFIG, 'dm', 'ou_x'), false)
   // Everything outside the patch comes from the saved config, never from a
   // stale optimistic draft captured by an earlier click.
   assert.equal(input.appId, CONFIG.appId)

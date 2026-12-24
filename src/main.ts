@@ -6,14 +6,8 @@ import { RouteConflictError } from './thread-session'
 // All Orca Bot work goes through the local `orca` CLI (src/cli.ts); see src/bridge.ts
 // for the per-Feishu-chat loop.
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
-import {
-  createLarkChannel,
-  type LarkChannel,
-  type NormalizedMessage
-} from '@larksuite/channel'
-// `Domain` is the numeric enum the channel SDK expects (Feishu = 0, Lark = 1);
-// `@larksuite/channel` re-exports neither, so it comes from the node SDK.
-import { Client, Domain } from '@larksuiteoapi/node-sdk'
+import type { LarkChannel, NormalizedMessage } from '@larksuite/channel'
+import type { Client } from '@larksuiteoapi/node-sdk'
 import {
   Bridge,
   describeError,
@@ -22,12 +16,14 @@ import {
 import { createOrcaCli, sanitizeCliText, type BotInfo, type OrcaCli } from './cli'
 import {
   DEFAULT_CONFIG,
+  normalizeBotNameList,
   normalizeConfig,
   normalizeRefused,
   normalizeStringList,
   SECRET_KEY,
   shouldReconnectOnSave,
   STORAGE_KEYS,
+  toggleBotName,
   type BridgeConfig
 } from './config'
 import { truncateUtf16 } from './chunk'
@@ -44,7 +40,7 @@ import { installSystemCaTrust } from './system-ca'
 import type {
   ActionResult,
   BotView,
-  ConfigInput,
+  ConfigSaveRequest,
   ConfigView,
   ConnectionState,
   LastRefused,
@@ -121,8 +117,10 @@ class FeishuBridgeRuntime {
   private pollError: string | null = null
   private userReplyError: string | null = null
   private pollerConfig = ''
+  private lastPollerSig = ''
   private identityVersion = 0
   private connectChain: Promise<ActionResult> = Promise.resolve({ ok: true })
+  private configSaveChain: Promise<unknown> = Promise.resolve()
   private disposed = false
   private loggedDrop = 0
   private readonly routeDrops = new Deduper(60_000)
@@ -258,31 +256,80 @@ class FeishuBridgeRuntime {
     }${error}`
   }
 
-  private async saveConfig(input: ConfigInput): Promise<ActionResult> {
+  /** 串行化所有配置落盘写入（config.save 与扫码授权 completeQrAuth 共用），防并发互相回写旧快照。 */
+  private enqueueConfigWrite<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.configSaveChain.then(task, task)
+    this.configSaveChain = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  private saveConfig(input: ConfigSaveRequest): Promise<ActionResult> {
+    return this.enqueueConfigWrite(() => this.saveConfigSerialized(input))
+  }
+
+  private async saveConfigSerialized(input: ConfigSaveRequest): Promise<ActionResult> {
+    // 单个会议隔离项增量切换仅修改 Worker 最新配置中的 meetingExcludedBots，
+    // 绝不读取调用方可能过期的白名单或路由字段，避免并发面板互相回写旧配置。
+    if (input && 'meetingExcludedBotDelta' in input && input.meetingExcludedBotDelta) {
+      const targetName =
+        typeof input.meetingExcludedBotDelta.bot === 'string'
+          ? input.meetingExcludedBotDelta.bot.trim()
+          : ''
+      const nextExcluded = targetName
+        ? toggleBotName(
+            this.config.meetingExcludedBots,
+            targetName,
+            input.meetingExcludedBotDelta.excluded === true
+          )
+        : this.config.meetingExcludedBots
+      const next = normalizeConfig({ ...this.config, meetingExcludedBots: nextExcluded })
+      try {
+        await this.orca.storage.set(STORAGE_KEYS.config, next as unknown as JsonValue)
+        this.config = next
+      } catch (error) {
+        this.log(`保存配置失败：${describeError(error)}`)
+        return { ok: false, error: '保存配置失败，请查看插件日志。' }
+      }
+      this.postConfig()
+      this.postStatus()
+      void this.applyStatusBar()
+      return { ok: true }
+    }
+
+    const fullInput = input as Exclude<ConfigSaveRequest, { meetingExcludedBotDelta: unknown }>
     const previousAppId = this.config.appId
     const previousDomain = this.config.domain
     const hasChannel = this.channel !== null || this.state === 'connecting'
+    const nextMeetingExcluded =
+      fullInput?.meetingExcludedBots !== undefined
+        ? normalizeBotNameList(fullInput.meetingExcludedBots)
+        : this.config.meetingExcludedBots
+
     const next = normalizeConfig({
-      personalChats: input?.personalChats ?? this.config.personalChats,
-      ownerOpenId: input?.ownerOpenId ?? this.config.ownerOpenId,
-      personalSelfAtEnabled: input?.personalSelfAtEnabled ?? this.config.personalSelfAtEnabled,
-      personalPollIntervalSec: input?.personalPollIntervalSec ?? this.config.personalPollIntervalSec,
-      appId: input?.appId,
+      personalChats: fullInput?.personalChats ?? this.config.personalChats,
+      ownerOpenId: fullInput?.ownerOpenId ?? this.config.ownerOpenId,
+      personalSelfAtEnabled: fullInput?.personalSelfAtEnabled ?? this.config.personalSelfAtEnabled,
+      personalPollIntervalSec: fullInput?.personalPollIntervalSec ?? this.config.personalPollIntervalSec,
+      appId: fullInput?.appId,
       // 未提交平台时沿用上次保存的值。
-      domain: input?.domain ?? this.config.domain,
-      botName: input?.botName,
-      dmAllowlist: normalizeStringList(input?.dmAllowlist),
-      groupsEnabled: input?.groupsEnabled === true,
-      groupAllowlist: normalizeStringList(input?.groupAllowlist),
-      groupSenderAllowlist: normalizeStringList(input?.groupSenderAllowlist),
-      groupReplyMode: input?.groupReplyMode ?? this.config.groupReplyMode,
-      routableBots: normalizeStringList(input?.routableBots),
-      onItReaction: input?.onItReaction ?? this.config.onItReaction,
-      showProgress: input?.showProgress,
-      replyTimeoutMinutes: input?.replyTimeoutMinutes
+      domain: fullInput?.domain ?? this.config.domain,
+      botName: fullInput?.botName,
+      dmAllowlist: normalizeStringList(fullInput?.dmAllowlist),
+      groupsEnabled: fullInput?.groupsEnabled === true,
+      groupAllowlist: normalizeStringList(fullInput?.groupAllowlist),
+      groupSenderAllowlist: normalizeStringList(fullInput?.groupSenderAllowlist),
+      groupReplyMode: fullInput?.groupReplyMode ?? this.config.groupReplyMode,
+      routableBots: normalizeStringList(fullInput?.routableBots),
+      meetingExcludedBots: nextMeetingExcluded,
+      onItReaction: fullInput?.onItReaction ?? this.config.onItReaction,
+      showProgress: fullInput?.showProgress,
+      replyTimeoutMinutes: fullInput?.replyTimeoutMinutes
     })
     try {
-      if (input?.personalChats && next.personalChats.length !== input.personalChats.length) {
+      if (fullInput?.personalChats && next.personalChats.length !== fullInput.personalChats.length) {
         return { ok: false, error: '请填写有效且不重复的 chat_id 和完整规则。' }
       }
       await this.orca.storage.set(STORAGE_KEYS.config, next as unknown as JsonValue)
@@ -303,12 +350,12 @@ class FeishuBridgeRuntime {
     // instead of waiting for the next connection-state transition.
     void this.applyStatusBar()
     if (
-      (previousDomain !== next.domain && hasChannel && !input?.skipReconnect) ||
+      (previousDomain !== next.domain && hasChannel && !fullInput?.skipReconnect) ||
       shouldReconnectOnSave({
         hasChannel,
         previousAppId,
         nextAppId: this.config.appId,
-        skipReconnect: input?.skipReconnect
+        skipReconnect: fullInput?.skipReconnect
       })
     ) {
       // A Feishu app has one connection; replacing the appId means reconnecting.
@@ -381,27 +428,29 @@ class FeishuBridgeRuntime {
     this.redactedSecrets.add(result.appSecret)
     this.hasSecret = true
 
-    // The person who scanned is the owner: allow them in DM and in groups
-    // without unblocking anyone else. The group sender list is strict, so
-    // without this a freshly authorized app could not be used in any group.
-    // normalizeStringList dedupes.
-    const dmAllowlist = result.userOpenId
-      ? normalizeStringList([...this.config.dmAllowlist, result.userOpenId])
-      : this.config.dmAllowlist
-    const groupSenderAllowlist = result.userOpenId
-      ? normalizeStringList([...this.config.groupSenderAllowlist, result.userOpenId])
-      : this.config.groupSenderAllowlist
-    this.resetIdentity()
-    this.config = normalizeConfig({
-      ...this.config,
-      appId: result.appId,
-      domain: result.domain,
-      dmAllowlist,
-      groupSenderAllowlist
+    await this.enqueueConfigWrite(async () => {
+      // The person who scanned is the owner: allow them in DM and in groups
+      // without unblocking anyone else. The group sender list is strict, so
+      // without this a freshly authorized app could not be used in any group.
+      // normalizeStringList dedupes.
+      const dmAllowlist = result.userOpenId
+        ? normalizeStringList([...this.config.dmAllowlist, result.userOpenId])
+        : this.config.dmAllowlist
+      const groupSenderAllowlist = result.userOpenId
+        ? normalizeStringList([...this.config.groupSenderAllowlist, result.userOpenId])
+        : this.config.groupSenderAllowlist
+      this.resetIdentity()
+      this.config = normalizeConfig({
+        ...this.config,
+        appId: result.appId,
+        domain: result.domain,
+        dmAllowlist,
+        groupSenderAllowlist
+      })
+      await this.orca.storage.set(STORAGE_KEYS.config, this.config as unknown as JsonValue)
+      this.postConfig()
+      this.postStatus()
     })
-    await this.orca.storage.set(STORAGE_KEYS.config, this.config as unknown as JsonValue)
-    this.postConfig()
-    this.postStatus()
     await (qrRuntimeOverrides.connect ?? (() => this.connect()))()
   }
 
@@ -465,6 +514,7 @@ class FeishuBridgeRuntime {
       gateway: this.cli,
       botClient: () => this.botClient,
       userCli: this.userCli,
+      meetings: this.userCli,
       userReferences: new ReferenceExpander(this.userCli),
       onUserError: error => {
         if (this.poller && version === this.identityVersion && (error || this.userReplyError)) {
@@ -502,6 +552,10 @@ class FeishuBridgeRuntime {
     if (source === 'reply') this.userReplyError = reason
     else this.pollError = reason
     if (reason) this.log(this.pollSummary())
+    // 空闲周期状态未变化时跳过重复的面板广播与状态栏 IPC
+    const sig = `${this.pollerState}|${this.pollerError ?? ''}`
+    if (sig === this.lastPollerSig && !reason) return
+    this.lastPollerSig = sig
     this.postStatus()
     void this.applyStatusBar()
   }
@@ -571,6 +625,12 @@ class FeishuBridgeRuntime {
 
       let channel: LarkChannel | null = null
       try {
+        // 延迟初始化重型飞书 SDK，未配置应用或仅走个人自 @ 时省去启动加载耗时与堆占用。
+        const [{ createLarkChannel }, { Client, Domain }] = await Promise.all([
+          import('@larksuite/channel'),
+          import('@larksuiteoapi/node-sdk')
+        ])
+        if (obsolete()) return cancelled
         const domain = this.config.domain === 'lark' ? Domain.Lark : Domain.Feishu
         const logger = createRedactingLogger({ secrets: [secret, ...this.redactedSecrets] })
         this.botClient = new Client({ appId, appSecret: secret, domain, logger, loggerLevel: 0 })

@@ -57,6 +57,7 @@ const EMPTY_CONFIG = {
   personalPollIntervalSec: 8,
   personalChats: [],
   routableBots: [],
+  meetingExcludedBots: [],
   onItReaction: true,
   showProgress: false,
   replyTimeoutMinutes: 2,
@@ -98,6 +99,64 @@ test('config is saved to storage and the app secret never comes back', async () 
     assert.deepEqual(afterConfig.groupSenderAllowlist, ['ou_b'])
     assert.equal(afterConfig.showProgress, false)
     assert.equal(afterConfig.hasSecret, false)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('双面板并发增量勾选不同会议隔离 Bot 时合并保留，保留 # 开头 Bot 名且不回写旧白名单', async () => {
+  const host = mockHost({ results: { 'secrets.protection': { status: 'os-keyring' } } })
+  const worker = await mountWorker(main, { host })
+  try {
+    await worker.request('config.save', {
+      ...EMPTY_CONFIG,
+      botName: 'MainBot',
+      dmAllowlist: ['ou_keep', 'ou_revoked']
+    })
+    // 面板 A 移除 ou_revoked，面板 B 基于仅提交 delta 并发勾选隔离 Bot：绝不能恢复 ou_revoked。
+    await Promise.all([
+      worker.request('config.save', {
+        ...EMPTY_CONFIG,
+        botName: 'MainBot',
+        dmAllowlist: ['ou_keep']
+      }),
+      worker.request('config.save', {
+        meetingExcludedBotDelta: { bot: '#Private', excluded: true }
+      }),
+      worker.request('config.save', {
+        meetingExcludedBotDelta: { bot: 'BotB', excluded: true }
+      })
+    ])
+    const cfg = (await worker.request('config.get')) as {
+      dmAllowlist: string[]
+      meetingExcludedBots: string[]
+    }
+    assert.deepEqual(cfg.dmAllowlist, ['ou_keep'])
+    assert.deepEqual(cfg.meetingExcludedBots, ['#Private', 'BotB'])
+    await worker.request('config.save', {
+      meetingExcludedBotDelta: { bot: '#Private', excluded: false }
+    })
+    const afterUncheck = (await worker.request('config.get')) as { meetingExcludedBots: string[] }
+    assert.deepEqual(afterUncheck.meetingExcludedBots, ['BotB'])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('config is saved to storage and secret remains protected on second write', async () => {
+  const host = mockHost({ results: { 'secrets.protection': { status: 'os-keyring' } } })
+  const worker = await mountWorker(main, { host })
+  try {
+    await worker.request('config.save', {
+      appId: 'cli_example',
+      botName: 'TestBot',
+      dmAllowlist: ['ou_a'],
+      groupsEnabled: true,
+      groupAllowlist: ['oc_b'],
+      groupSenderAllowlist: ['ou_b'],
+      showProgress: false,
+      replyTimeoutMinutes: 2
+    })
 
     const savedSecret = (await worker.request('secret.set', { value: 'super-secret' })) as {
       ok: boolean

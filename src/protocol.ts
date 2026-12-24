@@ -33,6 +33,7 @@ export interface ConfigView extends PersonalConfig {
   groupSenderAllowlist: string[]
   groupReplyMode: GroupReplyMode
   routableBots: string[]
+  meetingExcludedBots: string[]
   onItReaction: boolean
   showProgress: boolean
   replyTimeoutMinutes: number
@@ -50,6 +51,7 @@ export interface ConfigInput extends Partial<PersonalConfig> {
   groupSenderAllowlist: string[]
   groupReplyMode?: GroupReplyMode
   routableBots?: string[]
+  meetingExcludedBots?: string[]
   onItReaction?: boolean
   showProgress: boolean
   replyTimeoutMinutes: number
@@ -59,6 +61,13 @@ export interface ConfigInput extends Partial<PersonalConfig> {
    */
   skipReconnect?: boolean
 }
+
+/** 单个会议隔离项增量更新请求，仅修改 Worker 最新配置中的 meetingExcludedBots，不回写其他白名单。 */
+export interface MeetingExcludedDeltaInput {
+  meetingExcludedBotDelta: { bot: string; excluded: boolean }
+}
+
+export type ConfigSaveRequest = ConfigInput | MeetingExcludedDeltaInput
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error'
 
@@ -116,7 +125,7 @@ export interface QrUpdateEvent {
 declare module 'orca' {
   interface PluginRequests {
     'config.get': { output: ConfigView }
-    'config.save': { input: ConfigInput; output: ActionResult }
+    'config.save': { input: ConfigSaveRequest; output: ActionResult }
     'secret.set': { input: { value: string }; output: ActionResult }
     'secret.clear': { output: ActionResult }
     'bots.list': { output: { bots: BotView[]; error?: string } }

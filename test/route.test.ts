@@ -151,8 +151,220 @@ test('mappingKey namespaces every bot when no primary is configured', () => {
 test('isBuiltInCommand only accepts the bare built-ins', () => {
   assert.equal(isBuiltInCommand('/new'), true)
   assert.equal(isBuiltInCommand('/STATUS'), true)
+  assert.equal(isBuiltInCommand('/chats'), true)
+  assert.equal(isBuiltInCommand('/MEET'), true)
   assert.equal(isBuiltInCommand('/new task'), false)
   assert.equal(isBuiltInCommand('/status Claude'), false)
+  assert.equal(isBuiltInCommand('/chats Claude'), false)
+  assert.equal(isBuiltInCommand('/meet summarize'), false)
   assert.equal(isBuiltInCommand('/Claude hi'), false)
   assert.equal(isBuiltInCommand('hello'), false)
+})
+
+test('/chats and /use parse optional bot scope and positive index', () => {
+  assert.deepEqual(resolveRoute('/chats', 'Primary', ROUTABLE), {
+    kind: 'chats',
+    bot: null
+  })
+  assert.deepEqual(resolveRoute('/CHATS claude', 'Primary', ROUTABLE), {
+    kind: 'chats',
+    bot: 'Claude'
+  })
+  assert.deepEqual(resolveRoute('/Claude /chats', 'Primary', ROUTABLE), {
+    kind: 'chats',
+    bot: 'Claude'
+  })
+  assert.deepEqual(resolveRoute('/use 2', 'Primary', ROUTABLE), {
+    kind: 'use',
+    bot: null,
+    index: 2,
+    raw: '2'
+  })
+  assert.deepEqual(resolveRoute('/use Claude 3', 'Primary', ROUTABLE), {
+    kind: 'use',
+    bot: 'Claude',
+    index: 3,
+    raw: 'Claude 3'
+  })
+  assert.deepEqual(resolveRoute('/Claude /use 4', 'Primary', ROUTABLE), {
+    kind: 'use',
+    bot: 'Claude',
+    index: 4,
+    raw: '4'
+  })
+  assert.deepEqual(resolveRoute('/use nope', 'Primary', ROUTABLE), {
+    kind: 'use',
+    bot: null,
+    index: null,
+    raw: 'nope'
+  })
+})
+
+test('/meet parses list, ask, indexed selection, one-shot bot dispatch, and reset', () => {
+  assert.deepEqual(resolveRoute('/meet', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'list',
+    bot: null,
+    index: null,
+    text: ''
+  })
+  assert.deepEqual(resolveRoute('/meet 2', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'list',
+    bot: null,
+    index: 2,
+    text: ''
+  })
+  assert.deepEqual(resolveRoute('/meet what is the bottleneck?', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'ask',
+    bot: null,
+    index: null,
+    text: 'what is the bottleneck?'
+  })
+  assert.deepEqual(resolveRoute('/meet 2 check step 3', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'ask',
+    bot: null,
+    index: 2,
+    text: 'check step 3'
+  })
+  assert.deepEqual(resolveRoute('/meet /Claude investigate latency', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'dispatch',
+    bot: 'Claude',
+    index: null,
+    text: 'investigate latency'
+  })
+  assert.deepEqual(resolveRoute('/meet 2 /codex-review check diff', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'dispatch',
+    bot: 'codex-review',
+    index: 2,
+    text: 'check diff'
+  })
+  assert.deepEqual(resolveRoute('/Claude /meet fix this', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'dispatch',
+    bot: 'Claude',
+    index: null,
+    text: 'fix this'
+  })
+  assert.deepEqual(resolveRoute('/meet /new', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'reset',
+    bot: null,
+    index: null,
+    text: ''
+  })
+  assert.deepEqual(resolveRoute('/new /meet 2', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'reset',
+    bot: null,
+    index: 2,
+    text: '2'
+  })
+  assert.deepEqual(resolveRoute('/meet /new 0', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'reset',
+    bot: null,
+    index: null,
+    text: '0'
+  })
+  assert.deepEqual(resolveRoute('/meet 1 /new 2', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'reset',
+    bot: null,
+    index: null,
+    text: '1 2'
+  })
+  assert.deepEqual(resolveRoute('/meet 0 /Claude reset', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'invalid_index',
+    bot: null,
+    index: null,
+    text: '0'
+  })
+  assert.deepEqual(resolveRoute('/meet 10 /Claude check', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'invalid_index',
+    bot: null,
+    index: null,
+    text: '10'
+  })
+  assert.deepEqual(resolveRoute('/meet 10 check', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'invalid_index',
+    bot: null,
+    index: null,
+    text: '10'
+  })
+  assert.deepEqual(resolveRoute('/meet +1 /Claude check', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'invalid_index',
+    bot: null,
+    index: null,
+    text: '+1'
+  })
+  assert.deepEqual(resolveRoute('/meet 1.5 /Claude check', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'invalid_index',
+    bot: null,
+    index: null,
+    text: '1.5'
+  })
+  assert.deepEqual(resolveRoute('/meet .5 /Claude check', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'invalid_index',
+    bot: null,
+    index: null,
+    text: '.5'
+  })
+  assert.deepEqual(resolveRoute('/meet 1. /Claude check', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'invalid_index',
+    bot: null,
+    index: null,
+    text: '1.'
+  })
+  assert.deepEqual(resolveRoute('/RemovedBot /use 1', 'Primary', ROUTABLE), {
+    kind: 'use',
+    bot: 'RemovedBot',
+    index: 1,
+    raw: '1'
+  })
+  assert.deepEqual(resolveRoute('/RemovedBot /chats', 'Primary', ROUTABLE), {
+    kind: 'chats',
+    bot: 'RemovedBot'
+  })
+  assert.deepEqual(resolveRoute('/meet 01 check', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'invalid_index',
+    bot: null,
+    index: null,
+    text: '01'
+  })
+  // 正反向显式会议派单在 Bot 不在白名单时均保留目标名交由 Bridge 拒绝，不回落给主 Bot。
+  assert.deepEqual(resolveRoute('/meet /RemovedBot check', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'dispatch',
+    bot: 'RemovedBot',
+    index: null,
+    text: 'check'
+  })
+  assert.deepEqual(resolveRoute('/RemovedBot /meet confidential question', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'dispatch',
+    bot: 'RemovedBot',
+    index: null,
+    text: 'confidential question'
+  })
+  // 以年份开头的正常提问不被误判为会议编号。
+  assert.deepEqual(resolveRoute('/meet 2026 roadmap status?', 'Primary', ROUTABLE), {
+    kind: 'meet',
+    action: 'ask',
+    bot: null,
+    index: null,
+    text: '2026 roadmap status?'
+  })
 })

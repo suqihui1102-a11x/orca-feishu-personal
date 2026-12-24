@@ -221,6 +221,10 @@ function textOf(record: SentRecord): string | null {
   return 'text' in record.input ? record.input.text : null
 }
 
+function cardJsonOf(record: SentRecord): string {
+  return 'card' in record.input ? JSON.stringify(record.input.card) : ''
+}
+
 function dm(messageId: string, content = 'hello'): IncomingMessage {
   return {
     messageId,
@@ -2358,11 +2362,12 @@ test('/status answers in place without sending a handoff', async () => {
     assert.deepEqual(await ctx.bridge.handleMessage(dm('m1', '/status')), { allowed: true })
     await settle(ctx.bridge)
     assert.equal(ctx.sent.length, 1)
-    const text = textOf(ctx.sent[0]) ?? ''
-    assert.match(text, /Feishu Bridge 状态/)
-    assert.match(text, /Bot：TestBot/)
-    assert.match(text, /已连接/)
-    assert.equal(text.includes('appSecret'), false)
+    assert.ok('card' in ctx.sent[0].input)
+    const cardText = cardJsonOf(ctx.sent[0])
+    assert.match(cardText, /Feishu Bridge 状态/)
+    assert.match(cardText, /TestBot/)
+    assert.match(cardText, /已连接/)
+    assert.equal(cardText.includes('appSecret'), false)
     const after = ctx.stateFile.read<{ sent?: unknown[] }>()
     assert.equal(after.sent?.length, undefined)
   } finally {
@@ -2380,7 +2385,8 @@ test('/new clears the chat mapping and confirms before the next message', async 
     await settle(ctx.bridge)
     assert.equal(await ctx.mappings.get('oc_dm_1'), null)
     assert.equal(ctx.sent.length, 1)
-    assert.match(textOf(ctx.sent[0]) ?? '', /已重置当前会话映射/)
+    assert.ok('card' in ctx.sent[0].input)
+    assert.match(cardJsonOf(ctx.sent[0]), /已重置当前会话映射/)
     const after = ctx.stateFile.read<{ sent?: unknown[] }>()
     assert.equal(after.sent?.length, undefined)
   } finally {
@@ -2425,7 +2431,8 @@ test('/new can reset a routed bot without touching the primary mapping', async (
     assert.equal(await ctx.mappings.get('oc_dm_1\u0000OtherBot'), null)
     assert.equal((await ctx.mappings.get('oc_dm_1'))?.orcaChatId, 'chat-primary')
     assert.equal(ctx.sent.length, 1)
-    assert.match(textOf(ctx.sent[0]) ?? '', /已重置当前会话映射/)
+    assert.ok('card' in ctx.sent[0].input)
+    assert.match(cardJsonOf(ctx.sent[0]), /已重置当前会话映射/)
   } finally {
     ctx.stateFile.cleanup()
   }
@@ -2541,7 +2548,7 @@ test('同群排队时准入或出队要求私聊，第二条只发触发者，�
         const [card, result, status] = ctx.sent.slice(2)
         assert.ok('card' in card.input)
         assert.match(JSON.stringify(result.input), /reply 2.*openChatId=oc_group/)
-        assert.match(textOf(status)!, /私聊发送者[\s\S]*openChatId=oc_group/)
+        assert.match(cardJsonOf(status), /私聊发送者[\s\S]*openChatId=oc_group/)
         assert.ok(ctx.sent.slice(2).every(s => !s.options?.replyTo))
       }
     } finally {

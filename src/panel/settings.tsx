@@ -1,17 +1,20 @@
 /** @jsxImportSource preact */
 import { useState } from 'preact/hooks'
 import type { JSX } from 'preact'
-import { MAX_ROUTABLE_BOTS, REPLY_TIMEOUT_MINUTES, type PersonalChatRule } from '../config'
 import type { BotView, ConfigView, LastRefused, StatusView } from '../protocol'
-import { Alert, Card, Chevron, EmptyState, Field, StatusPill, Switch } from './components'
+import { Alert, BrandMark } from './components'
 import {
   CONNECTION_LABEL,
-  CONNECTION_TONE,
   DOMAIN_LABEL,
-  parseIdLines,
-  validPollInterval,
+  dirtyPersonalFields,
+  dirtyTextKeys,
+  type AutoSavePatch,
   type DraftConfig
 } from './state'
+import { AccessTab } from './tabs/access'
+import { ApplicationTab } from './tabs/application'
+import { ConnectionTab } from './tabs/connection'
+import { PersonalTab } from './tabs/personal'
 
 export type SettingsTab = 'connect' | 'access' | 'personal' | 'app'
 
@@ -22,7 +25,9 @@ export interface SettingsProps {
   /** Text-only edit: does not save until the user asks. */
   onDraftChange: (patch: Partial<DraftConfig>) => void
   /** Discrete control edit: updates the UI and saves immediately. */
-  onAutoSave: (patch: Partial<DraftConfig>) => void
+  onAutoSave: (patch: AutoSavePatch) => void
+  /** Per-bot delta toggle for meeting exclusions so concurrent panels merge safely. */
+  onToggleMeetingExcluded: (botName: string, excluded: boolean) => void
   textDirty: boolean
   bots: BotView[]
   botsError: string | null
@@ -41,113 +46,122 @@ export interface SettingsProps {
   onAllowRefused: (refused: LastRefused) => Promise<boolean>
 }
 
-function botOptions(bots: BotView[], current: string): { value: string; label: string }[] {
-  const options = bots.map((bot) => ({
-    value: bot.name,
-    label: bot.paused ? `${bot.name}（已暂停）` : bot.name
-  }))
-  if (current && !options.some((option) => option.value === current)) {
-    options.unshift({ value: current, label: `${current}（当前配置）` })
-  }
-  return options
-}
-
-function formatRelativeTime(at: number, now = Date.now()): string {
-  if (!Number.isFinite(at) || at <= 0) return '时间未知'
-  const seconds = Math.max(0, Math.round((now - at) / 1000))
-  if (seconds < 60) return '刚刚'
-  const minutes = Math.round(seconds / 60)
-  if (minutes < 60) return `${minutes} 分钟前`
-  const hours = Math.round(minutes / 60)
-  if (hours < 24) return `${hours} 小时前`
-  const days = Math.round(hours / 24)
-  if (days < 30) return `${days} 天前`
-  return new Date(at).toLocaleDateString()
-}
-
 const POLLER_LABEL = {
   running: '运行中',
   error: '异常',
   off: '已关闭'
 } as const
 
-const POLLER_TONE = {
-  running: 'success',
-  error: 'danger',
-  off: 'neutral'
-} as const
-
 export function Settings(props: SettingsProps): JSX.Element {
   const { config, status, draft, textDirty, busy } = props
+  const [showDetails, setShowDetails] = useState(false)
   const state = status?.state ?? 'disconnected'
   const pollerState = status?.pollerState ?? 'off'
   const showPoller = config.personalSelfAtEnabled || pollerState !== 'off'
   const connected = state === 'connected' || state === 'connecting'
   const missingCredentials = !config.appId.trim() || !config.hasSecret
-  const dmCount = parseIdLines(draft.dmAllowlist).length
-  const groupCount = parseIdLines(draft.groupAllowlist).length
-  const groupSenderCount = parseIdLines(draft.groupSenderAllowlist).length
+  // 摘要展示已保存生效的授权规模，避免未保存草稿误导实际运行状态。
+  const savedDmCount = config.dmAllowlist.length
+  const savedGroupCount = config.groupAllowlist.length
+  const savedGroupSenderCount = config.groupSenderAllowlist.length
+  const accessDirty = dirtyTextKeys(draft, config).length > 0
+  const personalDirty = Object.keys(dirtyPersonalFields(draft, config)).length > 0
+  const badgeTone =
+    state === 'error' || pollerState === 'error'
+      ? 'is-danger'
+      : state === 'connected'
+        ? 'is-online'
+        : state === 'connecting'
+          ? 'is-connecting'
+          : 'is-idle'
 
   return (
     <div class="stack">
-      <section class="card hero-card">
-        <div class="hero-head">
-          <div class="hero-status-row">
-            <StatusPill tone={CONNECTION_TONE[state]} dot>
-              Bot WS · {CONNECTION_LABEL[state]}
-            </StatusPill>
-            {showPoller ? (
-              <StatusPill tone={POLLER_TONE[pollerState]} dot>
-                User Poller · {POLLER_LABEL[pollerState]}
-              </StatusPill>
-            ) : null}
-            {textDirty ? <span class="badge badge-warn">未保存</span> : null}
+      <section class="status-hero">
+        <div class="status-hero-top">
+          <div class="status-hero-ident">
+            <span class={`status-avatar ${badgeTone}`} aria-hidden="true">
+              <BrandMark />
+            </span>
+            <div class="status-hero-text">
+              <div class="status-hero-title-row">
+                <span class="status-hero-title">飞书个人桥接</span>
+                {textDirty ? <span class="badge badge-warn">未保存</span> : null}
+              </div>
+              <div class="status-hero-sub">
+                <span>机器人{CONNECTION_LABEL[state]}</span>
+                {showPoller ? (
+                  <>
+                    <span class="meta-sep">·</span>
+                    <span>个人自 @ {POLLER_LABEL[pollerState]}</span>
+                  </>
+                ) : null}
+              </div>
+            </div>
           </div>
+
           <div class="hero-actions">
             <button
               type="button"
-              class="btn btn-primary"
+              class={`btn btn-sm ${connected ? 'btn-soft-neutral' : 'btn-primary'}`}
               disabled={busy || missingCredentials}
               title={missingCredentials ? '先填写 App ID 并保存 App Secret' : undefined}
               onClick={props.onConnect}
             >
-              {connected ? '重新连接' : '连接'}
+              {connected ? '重连' : '连接'}
             </button>
-            <button
-              type="button"
-              class="btn"
-              disabled={busy || !connected}
-              onClick={props.onDisconnect}
-            >
-              断开
-            </button>
+            {connected ? (
+              <button
+                type="button"
+                class="btn btn-sm btn-soft-neutral"
+                disabled={busy}
+                onClick={props.onDisconnect}
+              >
+                断开
+              </button>
+            ) : null}
           </div>
         </div>
 
-        <div class="summary">
-          <span class="summary-item">
-            <span class="summary-key">Orca Bot</span>
-            <span class="summary-value">{draft.botName || '未选择'}</span>
+        <div class="status-meta-bar">
+          <span class="status-meta-summary">
+            <span>主 Bot <strong>{draft.botName || '未选择'}</strong></span>
+            <span class="meta-sep">·</span>
+            <span>私聊 {savedDmCount} 人</span>
+            <span class="meta-sep">·</span>
+            <span>{config.groupsEnabled ? `群聊 ${savedGroupCount} 群` : '群聊已关闭'}</span>
           </span>
-          <span class="summary-item">
-            <span class="summary-key">应用 ID</span>
-            <span class="summary-value mono">{config.appId || draft.appId || '未配置'}</span>
-          </span>
-          <span class="summary-item">
-            <span class="summary-key">开放平台</span>
-            <span class="summary-value">{DOMAIN_LABEL[config.domain]}</span>
-          </span>
-          <span class="summary-item">
-            <span class="summary-key">访问策略</span>
-            <span class="summary-value">
-              DM {dmCount} 个 · {draft.groupsEnabled ? `群聊 ${groupCount} 个 · 群发送者 ${groupSenderCount} 个` : '群聊关闭'}
-            </span>
-          </span>
+          <button
+            type="button"
+            class="link-btn"
+            aria-expanded={showDetails}
+            onClick={() => setShowDetails((v) => !v)}
+          >
+            {showDetails ? '收起' : '详情'}
+          </button>
         </div>
+
+        {showDetails ? (
+          <div class="summary">
+            <span class="summary-item">
+              <span class="summary-key">应用 ID</span>
+              <span class="summary-value mono">{config.appId || draft.appId || '未配置'}</span>
+            </span>
+            <span class="summary-item">
+              <span class="summary-key">开放平台</span>
+              <span class="summary-value">{DOMAIN_LABEL[config.domain]}</span>
+            </span>
+            <span class="summary-item">
+              <span class="summary-key">群发送者白名单</span>
+              <span class="summary-value">{savedGroupSenderCount} 人</span>
+            </span>
+          </div>
+        ) : null}
 
         {missingCredentials ? (
           <p class="field-hint">
-            {config.appId.trim() ? 'App Secret 未保存。' : 'App ID 未保存。'}Bot 功能需补全凭据，本人话题可单独运行。
+            {config.appId.trim() ? 'App Secret 未保存。' : 'App ID 未保存。'}
+            Bot 功能需补全凭据；个人自 @ 可独立运行。
           </p>
         ) : null}
         {status?.error ? <Alert>最近错误：{status.error}</Alert> : null}
@@ -157,505 +171,68 @@ export function Settings(props: SettingsProps): JSX.Element {
       <nav class="tabs" role="tablist" aria-label="设置">
         {(
           [
-            ['connect', '连接'],
-            ['access', '访问控制'],
-            ['personal', '个人自 @'],
-            ['app', '应用']
-          ] as [SettingsTab, string][]
-        ).map(([id, label]) => (
+            ['connect', '连接', false],
+            ['access', '访问控制', accessDirty],
+            ['personal', '个人自 @', personalDirty],
+            ['app', '应用', false]
+          ] as [SettingsTab, string, boolean][]
+        ).map(([id, label, isDirty]) => (
           <button
             key={id}
             type="button"
             role="tab"
             aria-selected={props.tab === id}
+            aria-label={isDirty ? `${label}（未保存）` : undefined}
             class={`tab ${props.tab === id ? 'is-active' : ''}`}
             onClick={() => props.onTab(id)}
           >
             {label}
+            {isDirty ? <span class="tab-dot" aria-hidden="true" /> : null}
           </button>
         ))}
       </nav>
 
-      {props.tab === 'connect' ? <ConnectionTab {...props} /> : null}
-      {props.tab === 'access' ? <AccessTab {...props} /> : null}
-      {props.tab === 'personal' ? <PersonalTab {...props} /> : null}
-      {props.tab === 'app' ? <AppTab {...props} /> : null}
+      {props.tab === 'connect' ? (
+        <ConnectionTab
+          draft={draft}
+          bots={props.bots}
+          botsError={props.botsError}
+          botsLoading={props.botsLoading}
+          busy={busy}
+          onDraftChange={props.onDraftChange}
+          onAutoSave={props.onAutoSave}
+          onToggleMeetingExcluded={props.onToggleMeetingExcluded}
+          onRefreshBots={props.onRefreshBots}
+        />
+      ) : null}
+      {props.tab === 'access' ? (
+        <AccessTab
+          config={config}
+          status={status}
+          draft={draft}
+          busy={busy}
+          onDraftChange={props.onDraftChange}
+          onAutoSave={props.onAutoSave}
+          onAllowRefused={props.onAllowRefused}
+        />
+      ) : null}
+      {props.tab === 'personal' ? (
+        <PersonalTab draft={draft} status={status} onDraftChange={props.onDraftChange} />
+      ) : null}
+      {props.tab === 'app' ? (
+        <ApplicationTab
+          config={config}
+          draft={draft}
+          authMethod={props.authMethod}
+          onReauthorize={props.onReauthorize}
+          onManualSetup={props.onManualSetup}
+          onClearSecret={props.onClearSecret}
+        />
+      ) : null}
 
       <p class="footnote">
-        支持文本、引用回复与合并转发；图片/文件只显示占位说明，不下载内容。长回复按 4000 字符分段；卸载插件会删除保存的密钥与映射。
+        支持文本、引用回复与合并转发；图片/文件仅显示占位说明，不下载内容。长回复按 4000 字符分段；卸载插件会删除已保存密钥与映射。
       </p>
     </div>
-  )
-}
-
-function ConnectionTab({
-  draft,
-  onDraftChange,
-  onAutoSave,
-  bots,
-  botsError,
-  botsLoading,
-  busy,
-  onRefreshBots
-}: SettingsProps): JSX.Element {
-  const options = botOptions(bots, draft.botName)
-  return (
-    <>
-      <Card
-        title="Orca Bot"
-        description="每条 Feishu 消息会作为 handoff 发到这个 Bot 的一个聊天，并读取该聊天的完整回复。"
-        actions={
-          <button type="button" class="btn btn-sm" disabled={busy || botsLoading} onClick={onRefreshBots}>
-            {botsLoading ? '刷新中…' : '刷新 Bot 列表'}
-          </button>
-        }
-      >
-        <Field label="目标 Bot" htmlFor="target-bot" hint={botsError ? `读取失败：${botsError}` : '列表中带「（已暂停）」的 Bot 仍可保存，但暂停时不会回复。'}>
-          <div class="select-wrap">
-            <select
-              class="select"
-              id="target-bot"
-              value={draft.botName}
-              disabled={busy}
-              onChange={(event) => onAutoSave({ botName: event.currentTarget.value })}
-            >
-              {draft.botName === '' ? (
-                <option value="" disabled>
-                  选择一个 Orca Bot
-                </option>
-              ) : null}
-              {options.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-            <Chevron />
-          </div>
-        </Field>
-        {botsError ? <Alert tone="warning">{botsError}</Alert> : null}
-      </Card>
-
-      <Card
-        title="回复等待"
-        description="每条消息最多等待多久。超时后提示并处理下一条排队消息，不会取消 Orca 里正在跑的回合。"
-        actions={<span class="value-chip">{draft.replyTimeoutMinutes} 分钟</span>}
-      >
-        <input
-          class="range"
-          type="range"
-          min={REPLY_TIMEOUT_MINUTES.min}
-          max={REPLY_TIMEOUT_MINUTES.max}
-          step={1}
-          value={draft.replyTimeoutMinutes}
-          aria-label="最长等待分钟数"
-          onInput={(event) =>
-            onDraftChange({ replyTimeoutMinutes: Number(event.currentTarget.value) })
-          }
-          onChange={(event) =>
-            onAutoSave({ replyTimeoutMinutes: Number(event.currentTarget.value) })
-          }
-        />
-        <div class="range-scale">
-          <span>{REPLY_TIMEOUT_MINUTES.min} 分钟</span>
-          <span>{REPLY_TIMEOUT_MINUTES.max} 分钟</span>
-        </div>
-        <p class="field-hint">
-          默认 {REPLY_TIMEOUT_MINUTES.default} 分钟。调大后，该飞书会话的排队消息会等更久。
-        </p>
-      </Card>
-
-      <Card
-        title="多 Bot 路由"
-        description="默认所有消息都发给上面的主 Bot。勾选后，在消息开头写 /BotName 即可把这一条转给该 Bot；每个（飞书会话, Bot）维护自己的 Orca 聊天。未勾选的 Bot 不能被飞书驱动。"
-        actions={<span class="value-chip">{draft.routableBots.length} 个可路由</span>}
-      >
-        {bots.length === 0 ? (
-          <p class="field-hint">
-            先刷新 Bot 列表。列表为空时无法勾选；已保存的路由名单会保留。
-          </p>
-        ) : (
-          <div class="check-list">
-            {bots.map((bot) => {
-              const checked = draft.routableBots.some(
-                (name) => name.toLowerCase() === bot.name.toLowerCase()
-              )
-              return (
-                <label class="check-row" key={bot.id || bot.name}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={busy || (!checked && draft.routableBots.length >= MAX_ROUTABLE_BOTS)}
-                    onChange={(event) => {
-                      const next = event.currentTarget.checked
-                        ? [...draft.routableBots, bot.name]
-                        : draft.routableBots.filter(
-                            (name) => name.toLowerCase() !== bot.name.toLowerCase()
-                          )
-                      const unique = next.filter(
-                        (name, index) =>
-                          next.findIndex(
-                            (other) => other.toLowerCase() === name.toLowerCase()
-                          ) === index
-                      )
-                      onAutoSave({ routableBots: unique })
-                    }}
-                  />
-                  <span class="check-label">{bot.name}</span>
-                  <span class="field-hint">{bot.agent || 'Orca Bot'}</span>
-                </label>
-              )
-            })}
-          </div>
-        )}
-        {draft.routableBots.length >= MAX_ROUTABLE_BOTS && (
-          <p class="field-hint">最多勾选 {MAX_ROUTABLE_BOTS} 个 Bot，请先取消一项再添加。</p>
-        )}
-        {draft.routableBots.length > 0 ? (
-          <p class="field-hint">
-            内置命令：/new 重置当前会话映射，/status 查看绑定状态。Bot 名称按大小写不敏感精确匹配。
-          </p>
-        ) : null}
-      </Card>
-
-      <Card title="处理状态表情" description="收到消息并开始处理时，在原消息上加一个表情；完成、失败或超时后移除。">
-        <Switch
-          checked={draft.onItReaction}
-          onChange={(checked) => onAutoSave({ onItReaction: checked })}
-          label="处理时添加 OnIt 表情"
-          hint="默认开启。租户不支持 OnIt 时依次尝试 EYES、THUMBSUP；全部失败只记日志，不影响回复。群聊设为「私聊触发者」时不加表情，避免在群里暴露处理状态。"
-        />
-      </Card>
-
-      <Card title="处理过程" description="默认关闭。开启后，Bot 处理时在飞书里发一张会原地更新的卡片。">
-        <Switch
-          checked={draft.showProgress}
-          onChange={(checked) => onAutoSave({ showProgress: checked })}
-          label="同步处理过程（进度卡片）"
-          hint="群聊只发基础卡（状态、工具名与耗时）；思考摘要、命令参数与输出只私聊发给 DM 白名单里的发送者，并在渲染前脱敏。读不到 Orca 聊天日志时退回工具名与状态。"
-        />
-      </Card>
-    </>
-  )
-}
-
-function AccessTab(props: SettingsProps): JSX.Element {
-  const { config, draft, onDraftChange, onAutoSave, status, onAllowRefused, busy } = props
-  const [savingRefusedId, setSavingRefusedId] = useState<string | null>(null)
-  const refused = status?.lastRefused ?? null
-  // Compare against what is saved, not the textarea draft: pasting an id
-  // without saving must not make the button look like it is already applied.
-  const refusedList =
-    refused?.kind === 'dm'
-      ? config.dmAllowlist
-      : refused?.kind === 'group-sender'
-        ? config.groupSenderAllowlist
-        : config.groupAllowlist
-  const refusedPresent = refused ? refusedList.includes(refused.id) : false
-  const refusedSaving = refused !== null && savingRefusedId === refused.id
-  const refusedBadge =
-    refused?.kind === 'dm' ? 'badge-accent' : refused?.kind === 'group-sender' ? 'badge-warn' : 'badge-neutral'
-  const refusedKind =
-    refused?.kind === 'dm' ? '发送者 open_id' : refused?.kind === 'group-sender' ? '群发送者 open_id' : '群 chat_id'
-  const refusedTitle =
-    refused?.kind === 'dm' ? 'DM' : refused?.kind === 'group-sender' ? '群发送者' : '群聊'
-  const refusedAddLabel =
-    refused?.kind === 'dm'
-      ? '立即加入 DM 名单'
-      : refused?.kind === 'group-sender'
-        ? '立即加入群发送者名单'
-        : '立即加入群列表'
-  return (
-    <>
-      <Card
-        title="来源"
-        description="默认拒绝。DM 仅限白名单 open_id；群聊必须同时命中群 chat_id 白名单和群内发送者 open_id 白名单，单靠群白名单不会授权整群。"
-      >
-        <Field
-          label="DM 允许的 open_id" htmlFor="dm-allowlist"
-          hint="每行一个；支持 # 注释。扫码授权会自动加入扫码人的 open_id。"
-        >
-          <textarea
-            class="textarea"
-            rows={4}
-            id="dm-allowlist"
-            value={draft.dmAllowlist}
-            placeholder="ou_owner_example"
-            onInput={(event) => onDraftChange({ dmAllowlist: event.currentTarget.value })}
-          />
-        </Field>
-
-        <div class="divider" />
-
-        <Switch
-          checked={draft.groupsEnabled}
-          onChange={(checked) => onAutoSave({ groupsEnabled: checked })}
-          label="允许群聊"
-          hint="关闭后群消息一律拒绝；开启后仍要求 chat_id 在白名单内且消息直接 @机器人。"
-        />
-
-        <Field label="群 chat_id 白名单" htmlFor="group-allowlist" hint="每行一个；关闭群聊时不可编辑。">
-          <textarea
-            class="textarea"
-            rows={4}
-            id="group-allowlist"
-            value={draft.groupAllowlist}
-            placeholder="oc_group_example"
-            disabled={!draft.groupsEnabled}
-            onInput={(event) => onDraftChange({ groupAllowlist: event.currentTarget.value })}
-          />
-        </Field>
-
-        <Field
-          label="群内发送者 open_id 白名单（必填）" htmlFor="group-senders"
-          hint="严格模式：留空表示群内没有人可以驱动 Bot。只有这里的 open_id 能在已允许的群里 @ 机器人。扫码授权会自动加入扫码人的 open_id。"
-        >
-          <textarea
-            class="textarea"
-            rows={4}
-            id="group-senders"
-            value={draft.groupSenderAllowlist}
-            placeholder="ou_owner_example"
-            disabled={!draft.groupsEnabled}
-            onInput={(event) =>
-              onDraftChange({ groupSenderAllowlist: event.currentTarget.value })
-            }
-          />
-        </Field>
-
-        <Field
-          label="群触发后的回复位置" htmlFor="group-reply"
-          hint="「私聊触发者」下，群内不加表情、不发进度卡、不回复；处理过程、结果、失败和超时都私聊发给触发者，并附一键回到原群的 AppLink。"
-        >
-          <div class="select-wrap">
-            <select
-              class="select"
-              id="group-reply"
-              value={draft.groupReplyMode}
-              disabled={!draft.groupsEnabled || busy}
-              onChange={(event) =>
-                onAutoSave({
-                  groupReplyMode:
-                    event.currentTarget.value as DraftConfig['groupReplyMode']
-                })
-              }
-            >
-              <option value="in-place">群内回复 (in-place)</option>
-              <option value="thread">话题回复 (thread)</option>
-              <option value="owner-dm">仅私聊发送者 (owner-dm)</option>
-            </select>
-            <Chevron />
-          </div>
-        </Field>
-
-        <p class="field-hint">
-          群聊至少需要两层白名单（群 chat_id + 发送者 open_id），并直接 @机器人；@所有人 不算直接提及。建议只加小范围可信群与可信成员。
-        </p>
-      </Card>
-
-      <Card
-        title="最近被拒绝的来源"
-        description="默认拒绝时只记录 open_id / chat_id，不记录消息内容。"
-      >
-        {refused ? (
-          <div class="refused">
-            <div class="refused-head">
-              <span class={`badge ${refusedBadge}`}>{refusedTitle}</span>
-              <span class="refused-kind">{refusedKind}</span>
-              <span class="refused-time">{formatRelativeTime(refused.at)}</span>
-            </div>
-            <code class="refused-id">{refused.id}</code>
-            <div class="actions">
-              <button
-                type="button"
-                class="btn btn-sm"
-                disabled={refusedPresent || busy || refusedSaving}
-                onClick={() => {
-                  if (refusedSaving) return
-                  setSavingRefusedId(refused.id)
-                  void onAllowRefused(refused).finally(() => setSavingRefusedId(null))
-                }}
-              >
-                {refusedPresent ? `已在列表` : refusedAddLabel}
-              </button>
-              <span class="field-hint">
-                {refused.kind === 'group' && !draft.groupsEnabled
-                  ? '点击立即生效；还需打开「允许群聊」。'
-                  : refused.kind === 'group-sender' && !draft.groupsEnabled
-                    ? '点击立即生效；还需打开「允许群聊」。'
-                    : '点击立即生效。'}
-              </span>
-            </div>
-          </div>
-        ) : (
-          <EmptyState
-            title="暂无被拒绝的来源"
-            hint="有人绕过白名单发消息时，这里会出现其 open_id 或 chat_id。"
-          />
-        )}
-      </Card>
-    </>
-  )
-}
-
-function AppTab(props: SettingsProps): JSX.Element {
-  const { config, draft, authMethod } = props
-  return (
-    <>
-      <Card title="应用信息">
-        <dl class="info-list">
-          <div class="info-row">
-            <dt>应用 ID</dt>
-            <dd class="mono">{config.appId || draft.appId || '未配置'}</dd>
-          </div>
-          <div class="info-row">
-            <dt>开放平台</dt>
-            <dd>{DOMAIN_LABEL[config.domain]}</dd>
-          </div>
-          <div class="info-row">
-            <dt>App Secret</dt>
-            <dd>{config.hasSecret ? '已保存到系统密钥库' : '未保存'}</dd>
-          </div>
-          <div class="info-row">
-            <dt>接入方式</dt>
-            <dd>{authMethod}</dd>
-          </div>
-        </dl>
-      </Card>
-
-      <Card
-        title="重新接入"
-        description="重新授权会切回首次接入页面的扫码流程；手动填写会切到手动表单。"
-      >
-        <div class="actions">
-          <button type="button" class="btn" onClick={props.onReauthorize}>
-            重新授权
-          </button>
-          <button type="button" class="btn" onClick={props.onManualSetup}>
-            手动填写
-          </button>
-          <button
-            type="button"
-            class="btn btn-danger"
-            disabled={!config.hasSecret}
-            onClick={props.onClearSecret}
-          >
-            清除密钥
-          </button>
-        </div>
-        <p class="field-hint">
-          清除密钥会从系统密钥库删除 App Secret；已填写的白名单与 Bot 选择保留。
-        </p>
-      </Card>
-
-      <Card title="权限说明">
-        <p class="body-text">
-          一键授权使用 <code>preset: false</code> 的最小权限模板，只声明：
-          <code>im:message</code>、<code>im:message:send_as_bot</code>、
-          <code>im:message.p2p_msg:readonly</code>、<code>im:message.group_at_msg:readonly</code>、
-          <code>im:message.reactions:write_only</code>、<code>im:chat:readonly</code>、
-          <code>im:chat.members:read</code>；事件 <code>im.message.receive_v1</code>。
-          不申请 <code>im:resource</code>，不下载图片或文件。
-        </p>
-        <Alert tone="warning">
-          预填的 addons 依赖平台灰度；未开启时会被静默忽略。创建后请在开放平台核对权限、事件订阅方式（选择「使用长连接接收事件」）等配置。
-        </Alert>
-      </Card>
-    </>
-  )
-}
-
-function PersonalTab({ draft, status, onDraftChange }: SettingsProps): JSX.Element {
-  const rules = draft.personalChats
-  const validInterval = validPollInterval(draft.personalPollIntervalSec)
-  const setRules = (personalChats: PersonalChatRule[]) => onDraftChange({ personalChats })
-  const update = (i: number, patch: Partial<PersonalChatRule>) =>
-    setRules(rules.map((rule, j) => i === j ? { ...rule, ...patch } : rule))
-  const state = status?.pollerState ?? 'off'
-  return (
-    <>
-      <Card title="个人自 @（lark-cli）" description="仅处理白名单会话中本人发出的消息。保存后生效。"
-        actions={<StatusPill dot tone={POLLER_TONE[state]}>
-          User Poller · {POLLER_LABEL[state]}
-        </StatusPill>}>
-        {status?.pollerError && <Alert>最近错误：{status.pollerError}</Alert>}
-        <Switch label="启用个人自 @" checked={draft.personalSelfAtEnabled}
-          onChange={personalSelfAtEnabled => onDraftChange({ personalSelfAtEnabled })}
-          hint="使用本机 lark-cli 的用户授权，与 Bot WS 独立。请先在「连接」选择 Orca Bot。" />
-        <Field label="Owner open_id" htmlFor="personal-owner">
-          <input id="personal-owner" class="input" value={draft.ownerOpenId} placeholder="ou_owner_example"
-            onInput={e => onDraftChange({ ownerOpenId: e.currentTarget.value })} />
-        </Field>
-        <Field label="轮询间隔（秒）" htmlFor="personal-interval" hint="5–120 秒；空闲时降低轮询频率。">
-          <input id="personal-interval" class="input" type="number" min="5" max="120"
-            value={Number.isNaN(draft.personalPollIntervalSec) ? '' : draft.personalPollIntervalSec}
-            aria-invalid={!validInterval}
-            onInput={e => onDraftChange({ personalPollIntervalSec: e.currentTarget.valueAsNumber })} />
-          {!validInterval && <Alert>轮询间隔请填写 5–120 之间的整数。</Alert>}
-        </Field>
-      </Card>
-      <Card title="会话白名单" description="每个 chat_id 一条规则。本人话题需要 im:message.send_as_user。"
-        actions={<button type="button" class="btn btn-sm" onClick={() => setRules([...rules, {
-          chatId: '', chatType: 'group', replyAs: 'bot', followUp: 'owner'
-        }])}>添加会话</button>}>
-        {!rules.length && (
-          <EmptyState
-            title="尚未监听任何会话"
-            hint="点击右上角「添加会话」，按 chat_id 逐条配置触发与回复方式。"
-          />
-        )}
-        {rules.map((rule, i) => (
-          <div class="personal-rule" key={i}>
-            <div class="personal-rule-head">
-              <span class="personal-rule-title">会话 {i + 1}</span>
-              <button class="btn btn-sm personal-rule-remove" type="button"
-                onClick={() => setRules(rules.filter((_, j) => i !== j))}>移除</button>
-            </div>
-            <Field label="会话 chat_id" htmlFor={`personal-chat-${i}`}>
-              <input id={`personal-chat-${i}`} class="input mono" aria-label="chat_id" value={rule.chatId}
-                placeholder="oc_group_example"
-                onInput={e => update(i, { chatId: e.currentTarget.value })} />
-            </Field>
-            <div class="personal-options">
-              <Field label="会话类型" htmlFor={`personal-type-${i}`}>
-                <div class="select-wrap">
-                  <select id={`personal-type-${i}`} class="select" aria-label="会话类型" value={rule.chatType}
-                    onChange={e => update(i, { chatType: e.currentTarget.value as PersonalChatRule['chatType'] })}>
-                    <option value="group">群聊 group</option>
-                    <option value="p2p">私聊 p2p</option>
-                  </select>
-                  <Chevron />
-                </div>
-              </Field>
-              <Field label="回复身份" htmlFor={`personal-reply-${i}`}>
-                <div class="select-wrap">
-                  <select id={`personal-reply-${i}`} class="select" aria-label="回复身份" value={rule.replyAs}
-                    onChange={e => update(i, { replyAs: e.currentTarget.value as PersonalChatRule['replyAs'] })}>
-                    <option value="bot">Bot 话题</option>
-                    <option value="owner-dm">仅私聊我</option>
-                    <option value="user">本人话题</option>
-                  </select>
-                  <Chevron />
-                </div>
-              </Field>
-              <Field label="话题续聊" htmlFor={`personal-followup-${i}`}>
-                <div class="select-wrap">
-                  <select id={`personal-followup-${i}`} class="select" aria-label="话题续聊" value={rule.followUp}
-                    onChange={e => update(i, { followUp: e.currentTarget.value as PersonalChatRule['followUp'] })}>
-                    <option value="owner">话题内自动续聊</option>
-                    <option value="explicit">每次需 @</option>
-                  </select>
-                  <Chevron />
-                </div>
-              </Field>
-            </div>
-            {rule.chatType === 'p2p' && <Field label="私聊前缀（可选）" htmlFor={`personal-prefix-${i}`} hint="末尾空格会保留。">
-              <input id={`personal-prefix-${i}`} class="input" aria-label="私聊前缀" placeholder="/orca " value={rule.p2pPrefix ?? ''}
-                onInput={e => update(i, { p2pPrefix: e.currentTarget.value })} />
-            </Field>}
-          </div>
-        ))}
-      </Card>
-    </>
   )
 }

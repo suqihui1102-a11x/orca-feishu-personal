@@ -1,7 +1,8 @@
 /** @jsxImportSource preact */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { JSX } from 'preact'
-import type { BotView, ConfigInput, ConfigView, LastRefused, QrDomain, StatusView } from '../protocol'
+import { DEFAULT_CONFIG, toggleBotName } from '../config'
+import type { BotView, ConfigSaveRequest, ConfigView, LastRefused, QrDomain, StatusView } from '../protocol'
 import { describeError, frameApi, openExternal, request } from './api'
 import { Alert, BrandMark, Modal, Skeleton, StatusPill, Toast } from './components'
 import { Settings, type SettingsTab } from './settings'
@@ -29,6 +30,7 @@ import {
   rollbackDiscreteDraft,
   textKeyForRefused,
   withTextDraft,
+  type AutoSavePatch,
   type DiscreteDraftKey,
   type DraftConfig,
   type PanelView,
@@ -36,22 +38,7 @@ import {
 } from './state'
 
 const EMPTY_CONFIG: ConfigView = {
-  appId: '',
-  domain: 'feishu',
-  botName: '',
-  dmAllowlist: [],
-  groupsEnabled: false,
-  groupAllowlist: [],
-  groupSenderAllowlist: [],
-  groupReplyMode: 'in-place',
-  ownerOpenId: '',
-  personalSelfAtEnabled: false,
-  personalPollIntervalSec: 8,
-  personalChats: [],
-  routableBots: [],
-  onItReaction: true,
-  showProgress: false,
-  replyTimeoutMinutes: 2,
+  ...DEFAULT_CONFIG,
   hasSecret: false
 }
 
@@ -314,7 +301,7 @@ export function App(): JSX.Element {
    */
   const enqueueSave = useCallback(
     (
-      input: ConfigInput | (() => ConfigInput),
+      input: ConfigSaveRequest | (() => ConfigSaveRequest),
       options: {
         successToast?: string
         onSuccess?: () => void
@@ -333,8 +320,10 @@ export function App(): JSX.Element {
         try {
           const payload = typeof input === 'function' ? input() : input
           // 自动保存与添加白名单只写自己的改动，避免覆盖其他面板刚保存的个人设置。
-          for (const key of PERSONAL_KEYS) {
-            if (payload[key] === configRef.current[key]) delete payload[key]
+          if (!('meetingExcludedBotDelta' in payload)) {
+            for (const key of PERSONAL_KEYS) {
+              if (payload[key] === configRef.current[key]) delete payload[key]
+            }
           }
           const saved = await request('config.save', payload)
           // The request is settled: later server reads must see the server's
@@ -360,18 +349,19 @@ export function App(): JSX.Element {
     [refreshConfig, refreshStatus, releasePending, runExclusive, showToast]
   )
 
-  /** Optimistically applies a discrete control, then saves it in the queue. */
-  const autoSave = useCallback(
-    (patch: Partial<DraftConfig>): void => {
-      const keys = Object.keys(patch).filter(isDiscreteDraftKey) as DiscreteDraftKey[]
+  /** 共用乐观保存流程：引用计数护栏 + 队列化提交 + 失败自动回滚。 */
+  const commitOptimisticSave = useCallback(
+    (
+      patch: Partial<DraftConfig>,
+      keys: readonly DiscreteDraftKey[],
+      buildPayload: () => ConfigSaveRequest
+    ): void => {
       for (const key of keys) {
         pendingDiscreteRef.current.set(key, (pendingDiscreteRef.current.get(key) ?? 0) + 1)
       }
       commitDraft({ ...draftRef.current, ...patch })
       setSettingsError(null)
-      // Only this patch is captured. The base config is read when the queued
-      // request runs, so an earlier failed field is never re-sent with it.
-      void enqueueSave(() => buildDiscreteSaveInput(configRef.current, patch), {
+      void enqueueSave(buildPayload, {
         successToast: '已自动保存',
         pendingKeys: keys,
         onFailure: (message) => {
@@ -382,6 +372,30 @@ export function App(): JSX.Element {
       })
     },
     [commitDraft, enqueueSave, showToast]
+  )
+
+  /** Optimistically applies a discrete control, then saves it in the queue. */
+  const autoSave = useCallback(
+    (patch: AutoSavePatch): void => {
+      const keys = Object.keys(patch).filter(isDiscreteDraftKey) as DiscreteDraftKey[]
+      // Only this patch is captured. The base config is read when the queued
+      // request runs, so an earlier failed field is never re-sent with it.
+      commitOptimisticSave(patch, keys, () => buildDiscreteSaveInput(configRef.current, patch))
+    },
+    [commitOptimisticSave]
+  )
+
+  /** 增量切换单个会议隔离 Bot，由 Worker 合并到最新配置，避免两面板并发勾选互相覆盖。 */
+  const toggleMeetingExcluded = useCallback(
+    (botName: string, excluded: boolean): void => {
+      const target = botName.trim()
+      if (!target) return
+      const nextList = toggleBotName(draftRef.current.meetingExcludedBots, target, excluded)
+      commitOptimisticSave({ meetingExcludedBots: nextList }, ['meetingExcludedBots'], () => ({
+        meetingExcludedBotDelta: { bot: target, excluded }
+      }))
+    },
+    [commitOptimisticSave]
   )
 
   /** Saves the three allowlist textareas; ignores re-entry while in flight. */
@@ -549,8 +563,12 @@ export function App(): JSX.Element {
     setBusy(true)
     setSetupError(null)
     try {
+      const payload = draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current))
+      if (JSON.stringify(payload.meetingExcludedBots) === JSON.stringify(configRef.current.meetingExcludedBots)) {
+        delete payload.meetingExcludedBots
+      }
       const saved = await request('config.save', {
-        ...draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current)),
+        ...payload,
         skipReconnect: true
       })
       if (!saved.ok) {
@@ -577,8 +595,12 @@ export function App(): JSX.Element {
       return await runExclusive(async (): Promise<boolean> => {
         // Save first so the connection uses what is on screen. skipReconnect
         // keeps the save from opening a second connection.
+        const payload = draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current))
+        if (JSON.stringify(payload.meetingExcludedBots) === JSON.stringify(configRef.current.meetingExcludedBots)) {
+          delete payload.meetingExcludedBots
+        }
         const saved = await request('config.save', {
-          ...draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current)),
+          ...payload,
           skipReconnect: true
         })
         if (!saved.ok) {
@@ -710,14 +732,20 @@ export function App(): JSX.Element {
         </div>
         <div class="topbar-actions">
           {view === 'setup' ? (
-            <button type="button" class="btn btn-sm" onClick={() => {
-              setSettingsTab(configured ? 'connect' : 'personal')
-              setView('settings')
-            }}>
-              {configured ? '返回设置' : '个人自 @'}
-            </button>
+            <>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => {
+                  setSettingsTab(configured ? 'connect' : 'personal')
+                  setView('settings')
+                }}
+              >
+                {configured ? '返回设置' : '个人自 @'}
+              </button>
+              {topbarState}
+            </>
           ) : null}
-          {topbarState}
         </div>
       </header>
 
@@ -760,6 +788,10 @@ export function App(): JSX.Element {
             onSaveSecret={() => void saveSecret()}
             onClearSecret={() => setConfirmClear(true)}
             onSaveAndEnter={() => void saveAndEnter()}
+            onOpenPersonal={() => {
+              setSettingsTab('personal')
+              setView('settings')
+            }}
           />
         ) : (
           <Settings
@@ -768,6 +800,7 @@ export function App(): JSX.Element {
             draft={draft}
             onDraftChange={patchDraft}
             onAutoSave={autoSave}
+            onToggleMeetingExcluded={toggleMeetingExcluded}
             textDirty={textDirty}
             bots={bots}
             botsError={botsError}

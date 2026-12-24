@@ -58,15 +58,17 @@ export function Card({
   title,
   description,
   actions,
+  className,
   children
 }: {
   title?: ComponentChildren
   description?: ComponentChildren
   actions?: ComponentChildren
+  className?: string
   children: ComponentChildren
 }): JSX.Element {
   return (
-    <section class="card">
+    <section class={`card-section${className ? ` ${className}` : ''}`}>
       {title || description || actions ? (
         <header class="card-head">
           <div class="card-head-text">
@@ -76,7 +78,7 @@ export function Card({
           {actions ? <div class="card-actions">{actions}</div> : null}
         </header>
       ) : null}
-      {children}
+      <div class="card-surface">{children}</div>
     </section>
   )
 }
@@ -103,18 +105,51 @@ export function Field({
   )
 }
 
+export function TogglePill({
+  checked,
+  onChange,
+  disabled,
+  ariaLabel,
+  title,
+  tone = 'primary'
+}: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  disabled?: boolean
+  ariaLabel: string
+  title?: string
+  tone?: 'primary' | 'amber'
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      class={`switch switch-${tone}`}
+      role="switch"
+      aria-checked={checked ? 'true' : 'false'}
+      aria-label={ariaLabel}
+      title={title}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+    >
+      <span class="switch-thumb" />
+    </button>
+  )
+}
+
 export function Switch({
   checked,
   onChange,
   label,
   hint,
-  disabled
+  disabled,
+  tone = 'primary'
 }: {
   checked: boolean
   onChange: (checked: boolean) => void
   label: ComponentChildren
   hint?: ComponentChildren
   disabled?: boolean
+  tone?: 'primary' | 'amber'
 }): JSX.Element {
   return (
     <label class={`switch-row ${disabled ? 'is-disabled' : ''}`}>
@@ -124,7 +159,7 @@ export function Switch({
       </span>
       <button
         type="button"
-        class="switch"
+        class={`switch switch-${tone}`}
         role="switch"
         aria-checked={checked ? 'true' : 'false'}
         disabled={disabled}

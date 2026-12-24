@@ -36,6 +36,7 @@ export interface SetupProps {
   onSaveSecret: () => void
   onClearSecret: () => void
   onSaveAndEnter: () => void
+  onOpenPersonal: () => void
 }
 
 function formatExpiry(expireIn: number | undefined): string {
@@ -45,38 +46,36 @@ function formatExpiry(expireIn: number | undefined): string {
 }
 
 export function Setup(props: SetupProps): JSX.Element {
-  const { status, tab, onTab } = props
+  const { status, tab, onTab, onOpenPersonal } = props
   const state = status?.state ?? 'disconnected'
   return (
     <div class="stack">
       <section class="hero">
         <h1 class="hero-title">连接飞书</h1>
         <p class="hero-lead">
-          把 Feishu / Lark 消息接到一个 Orca Bot 聊天。App Secret 只写入系统密钥库，不会出现在面板里。
+          将飞书 / Lark 消息桥接到本机 Orca Bot。App Secret 仅写入系统密钥库，不落明文。
         </p>
+        <ol class="stepper" aria-label="接入步骤">
+          <li class="stepper-item is-current">
+            <span class="step-index">1</span>
+            <span>接入应用</span>
+          </li>
+          <li class="stepper-sep" aria-hidden="true">›</li>
+          <li class="stepper-item">
+            <span class="step-index">2</span>
+            <span>选择 Bot</span>
+          </li>
+          <li class="stepper-sep" aria-hidden="true">›</li>
+          <li class="stepper-item">
+            <span class="step-index">3</span>
+            <span>配置访问</span>
+          </li>
+        </ol>
       </section>
 
-      <div class="steps">
-        <article class="step-card">
-          <span class="step-index">1</span>
-          <h3>创建应用</h3>
-          <p>扫码一键创建，或在开放平台手动创建企业自建应用。</p>
-        </article>
-        <article class="step-card">
-          <span class="step-index">2</span>
-          <h3>保存密钥</h3>
-          <p>App Secret 只进入系统密钥库；密钥不可用时拒绝保存。</p>
-        </article>
-        <article class="step-card">
-          <span class="step-index">3</span>
-          <h3>选择 Bot</h3>
-          <p>授权完成后选择 Orca Bot，并设置回复等待与访问控制。</p>
-        </article>
-      </div>
-
       <Card
-        title="接入方式"
-        description="推荐扫码一键授权；平台限制或已有应用时可手动填写。"
+        title="接入飞书应用"
+        description="推荐扫码一键创建并授权；已有自建应用或租户受限时可手动填写。"
         actions={
           <StatusPill tone={CONNECTION_TONE[state]} dot>
             {CONNECTION_LABEL[state]}
@@ -107,8 +106,20 @@ export function Setup(props: SetupProps): JSX.Element {
         {tab === 'qr' ? <QrForm {...props} /> : <ManualForm {...props} />}
       </Card>
 
+      <Card
+        title="仅使用个人自 @？"
+        description="无需创建飞书应用：通过本机 lark-cli 用户授权，即可在指定会话里自 @ 触发本机 Bot。"
+        actions={
+          <button type="button" class="btn btn-sm" onClick={onOpenPersonal}>
+            前往配置
+          </button>
+        }
+      >
+        <p class="field-hint">支持群聊话题与本人私聊，后续也可随时再回来绑定飞书应用。</p>
+      </Card>
+
       <p class="footnote">
-        只处理文本消息；长回复按 4000 字符分段；卸载插件会删除保存的密钥与映射。
+        支持文本、引用回复与合并转发；图片/文件仅显示占位说明，不下载内容。长回复按 4000 字符分段；卸载插件会删除已保存密钥与映射。
       </p>
     </div>
   )

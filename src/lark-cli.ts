@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import type { PersonalChatRule } from './config'
 import { validRoute, type IncomingMessage } from './incoming'
+import type { ActiveMeeting, MeetingEvent, MeetingEventsResult, MeetingPort } from './meeting'
 import type { RawReferenceItem } from './reference'
 
 interface CliMessage {
@@ -21,6 +22,9 @@ interface CliMessage {
 
 interface Data {
   messages?: CliMessage[]
+  meetings?: Record<string, unknown>[]
+  meeting?: Record<string, unknown>
+  events?: Record<string, unknown>[]
   message_id?: string
   thread_id?: string
   has_more?: boolean
@@ -41,8 +45,14 @@ export function decodeCli(output: string, failed: boolean): Data {
   const e = result?.error
   if (e?.type === 'missing_scope' || e?.subtype === 'missing_scope' || e?.missing_scopes?.length || e?.code === 99991679) {
     const scopes = Array.isArray(e?.missing_scopes)
-      ? e.missing_scopes.filter((s: unknown) => typeof s === 'string' && /^im:[a-z_.:]+$/.test(s)) : []
+      ? e.missing_scopes.filter((s: unknown) => typeof s === 'string' && /^(?:im|vc):[a-z_.:]+$/.test(s)) : []
     throw new Error('missing_scope ' + scopes.join(', '))
+  }
+  if (e?.code === 20001 || /meeting_status_MEETING_END/i.test(String(e?.message ?? ''))) {
+    throw new Error('meeting_ended')
+  }
+  if (e?.code === 20002 || /meeting not exist/i.test(String(e?.message ?? ''))) {
+    throw new Error('meeting_not_found')
   }
   if (e?.type === 'rate_limit' || e?.subtype === 'rate_limit' || e?.code === 429 || e?.code === 99991400) throw new Error('rate_limit')
   if (e?.subtype === 'not_found') throw new Error('not_found')
@@ -77,7 +87,7 @@ function timestamp(value: number | string): { ms: number; minuteOnly: boolean } 
   return { ms: Date.parse(minuteOnly ? text.replace(' ', 'T') : text), minuteOnly }
 }
 
-export class LarkCli {
+export class LarkCli implements MeetingPort {
   constructor(private readonly run: RunCli = execute) {}
 
   async list(rule: PersonalChatRule, since: number, thread?: string,
@@ -148,18 +158,103 @@ export class LarkCli {
     }))
   }
 
-  async reply(root: string, uuid: string, text: string) {
+  async reply(root: string, uuid: string, text: string, plainOnly = false) {
     const send = (format: string) => this.run(['im', '+messages-reply', '--as', 'user',
       '--message-id', root, '--reply-in-thread', '--idempotency-key', uuid,
       format, '-', '--format', 'json'], text)
     let data: Data
-    try {
-      data = await send('--markdown')
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'invalid_markdown') throw error
+    if (plainOnly) {
       data = await send('--text')
+    } else {
+      try {
+        data = await send('--markdown')
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'invalid_markdown') throw error
+        data = await send('--text')
+      }
     }
     if (!data.message_id) throw new Error('lark-cli 缺少发送回执')
     return { messageId: data.message_id, threadId: data.thread_id }
+  }
+
+  async listActiveMeetings(): Promise<ActiveMeeting[]> {
+    const data = await this.run(['vc', '+meeting-list-active', '--as', 'user', '--format', 'json'])
+    const rows = Array.isArray(data.meetings) ? data.meetings : []
+    const out: ActiveMeeting[] = []
+    for (const raw of rows) {
+      if (!raw || typeof raw !== 'object') continue
+      const m = raw as Record<string, unknown>
+      const meetingId = String(m.meeting_id ?? m.id ?? '').trim()
+      if (!meetingId) continue
+      out.push({
+        meetingId,
+        meetingNo: String(m.meeting_no ?? m.meeting_number ?? '').trim(),
+        topic: String(m.topic ?? m.meeting_title ?? m.title ?? '').trim() || '进行中的会议',
+        ...(m.start_time ? { startTime: String(m.start_time) } : {}),
+        ...(m.status ? { status: String(m.status) } : {})
+      })
+    }
+    return out
+  }
+
+  async fetchMeetingEvents(meetingId: string, pageToken?: string): Promise<MeetingEventsResult> {
+    if (!/^\d{6,30}$/.test(meetingId)) throw new Error('无效的 meeting_id')
+    const args = [
+      'vc',
+      '+meeting-events',
+      '--as',
+      'user',
+      '--meeting-id',
+      meetingId,
+      '--page-all',
+      '--format',
+      'json',
+      ...(pageToken ? ['--page-token', pageToken] : [])
+    ]
+    const data = await this.run(args)
+    const rawEvents = Array.isArray(data.events) ? data.events : []
+    const events: MeetingEvent[] = []
+    for (const raw of rawEvents) {
+      if (!raw || typeof raw !== 'object') continue
+      const row = raw as Record<string, unknown>
+      const eventType = typeof row.event_type === 'string' ? row.event_type : ''
+      if (!eventType) continue
+      const actors = Array.isArray(row.actors)
+        ? row.actors
+            .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object')
+            .map((a) => ({
+              participantType: typeof a.participant_type === 'string' ? a.participant_type : undefined,
+              role: typeof a.role === 'string' ? a.role : undefined,
+              label: typeof a.label === 'string' ? a.label : undefined,
+              name: typeof a.name === 'string' ? a.name : undefined,
+              id: typeof a.id === 'string' ? a.id : undefined
+            }))
+        : undefined
+      events.push({
+        eventId: typeof row.event_id === 'string' ? row.event_id : undefined,
+        eventType,
+        eventTime: row.event_time != null ? String(row.event_time) : undefined,
+        actors,
+        payload:
+          row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+            ? (row.payload as Record<string, unknown>)
+            : undefined
+      })
+    }
+    const m = data.meeting
+    const meeting: Partial<ActiveMeeting> | undefined =
+      m && typeof m === 'object'
+        ? {
+            meetingId: String(m.id ?? m.meeting_id ?? meetingId),
+            meetingNo: String(m.meeting_no ?? ''),
+            topic: String(m.topic ?? m.meeting_title ?? '')
+          }
+        : undefined
+    return {
+      meeting,
+      events,
+      hasMore: data.has_more === true,
+      pageToken: typeof data.page_token === 'string' && data.page_token ? data.page_token : undefined
+    }
   }
 }

@@ -176,6 +176,7 @@ export class JournalProgressReader {
   private sqlite: SqliteModule | null = null
   private sqliteFailed = false
   private db: SqliteDatabase | null = null
+  private queryStmt: SqliteStatement | null = null
   private disabled = false
   private hasSubagentColumn = false
   private loggedMissing = false
@@ -260,37 +261,32 @@ export class JournalProgressReader {
   }
 
   private query(db: SqliteDatabase, sessionId: string): unknown[] {
-    const subagent = this.hasSubagentColumn ? ' AND subagent_row = 0' : ''
-    const sql = `SELECT ordinal, kind, message_role, payload_json
-      FROM journal_items
-      WHERE session_id = ? AND root = 1 AND hidden = 0${subagent}
-      ORDER BY ordinal DESC LIMIT ?`
-    const rows = db.prepare(sql).all(sessionId, this.maxRows)
-    return Array.isArray(rows) ? rows.slice().reverse() : []
+    if (!this.queryStmt) {
+      const subagent = this.hasSubagentColumn ? ' AND subagent_row = 0' : ''
+      const sql = `SELECT ordinal, kind, message_role, payload_json
+        FROM journal_items
+        WHERE session_id = ? AND root = 1 AND hidden = 0${subagent}
+        ORDER BY ordinal DESC LIMIT ?`
+      this.queryStmt = db.prepare(sql)
+    }
+    const rows = this.queryStmt.all(sessionId, this.maxRows)
+    return Array.isArray(rows) ? rows : []
   }
 
-  private mapRows(rows: unknown[]): JournalProgress | null {
-    const bodies: JournalBody[] = []
-    for (const row of rows) {
+  private mapRows(rowsDesc: unknown[]): JournalProgress | null {
+    // 行已按 ordinal DESC 返回：从最新记录向前扫描，遇到本轮 user 边界立即停止，避免解析前序几百行无关 JSON。
+    const turnBodies: JournalBody[] = []
+    for (const row of rowsDesc) {
       const record = asRecord(row)
       const body = record ? parseBody(record.payload_json) : null
-      bodies.push(body ?? {})
-    }
-
-    let start = 0
-    for (let index = bodies.length - 1; index >= 0; index -= 1) {
-      const body = bodies[index]
-      if (body.kind === 'message' && body.role === 'user') {
-        start = index + 1
-        break
-      }
+      if (body && body.kind === 'message' && body.role === 'user') break
+      if (body) turnBodies.push(body)
     }
 
     const steps: RichStep[] = []
     let thinking: string | undefined
-    for (let index = start; index < bodies.length; index += 1) {
-      const body = bodies[index]
-      if (!body) continue
+    for (let index = turnBodies.length - 1; index >= 0; index -= 1) {
+      const body = turnBodies[index]
       if (body.kind === 'tool-call') {
         const name = sanitizeCliText(asString(body.name), 60) || '工具'
         const state = asString(body.state) || undefined
@@ -368,6 +364,7 @@ export class JournalProgressReader {
   private closeDatabase(): void {
     const db = this.db
     this.db = null
+    this.queryStmt = null
     if (!db) return
     try {
       db.close()

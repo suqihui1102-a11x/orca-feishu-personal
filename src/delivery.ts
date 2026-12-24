@@ -28,11 +28,18 @@ export function neutralizeMentions(text: string): string {
   return text.replace(/<\/?at\b/gi, tag => '＜' + tag.slice(1)).replace(/@all\b/gi, '＠all')
 }
 
+export class DeliveryUnauthorizedError extends Error {
+  constructor(message = '授权已撤销，已停止投递') {
+    super(message)
+    this.name = 'DeliveryUnauthorizedError'
+  }
+}
+
 export class Delivery {
   constructor(private readonly ports: DeliveryPorts, private readonly now: () => number) {}
 
   async send(item: IncomingMessage, target: ReplyTarget, input: Parameters<ChannelPort['send']>[1],
-    part: string): Promise<{ messageId?: string; threadId?: string }> {
+    part: string, authorize?: () => boolean): Promise<{ messageId?: string; threadId?: string }> {
     const { mappings, channel } = this.ports
     const session = item.session
     const key = session ? threadKey(session) : item.chatId
@@ -43,17 +50,22 @@ export class Delivery {
     let chunks: string[] = []
     let receipt: { messageId?: string; threadId?: string } = {}
     try {
-      // 登记 pending 期间规则也可能改变，拒绝时仍由 finally 释放占用。
+      // 登记 pending 期间规则或 Owner 授权也可能改变，拒绝时仍由 finally 释放占用。
       const error = session && sessionAuthorizationError(session, item.chatType, this.ports.getConfig())
       if (error) throw new Error(error)
+      if (authorize && !authorize()) throw new DeliveryUnauthorizedError()
       if (session && !target.privateMode) {
         const root = session.rootMessageId
         if (!root) throw new Error('缺少话题根消息')
         if (session.replyAs === 'user') {
           sendingAsUser = true
           if (!this.ports.userCli || 'card' in input) throw new Error('本人话题发送不可用')
-          receipt = await this.ports.userCli.reply(root, uuid,
-            '[Orca · ' + neutralizeMentions(session.botName) + ']\n\n' + text)
+          receipt = await this.ports.userCli.reply(
+            root,
+            uuid,
+            '[Orca · ' + neutralizeMentions(session.botName) + ']\n\n' + text,
+            !('markdown' in input)
+          )
         } else {
           const client = this.ports.botClient?.()
           if (!client) throw new Error('Bot 客户端未配置')

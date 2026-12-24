@@ -404,6 +404,51 @@
     return "function" == typeof t3 ? t3(n2) : t3;
   }
 
+  // src/text.ts
+  var ZWNJ = String.fromCharCode(8204);
+  var ZWJ = String.fromCharCode(8205);
+  var INLINE_UNRENDERABLE_RUN = new RegExp(
+    String.raw`(?:[\s\p{Cc}\p{Zl}\p{Zp}]|(?!(?:${ZWNJ}|${ZWJ}))\p{Cf})+`,
+    "gu"
+  );
+  var HANDOFF_FORMAT = new RegExp(
+    String.raw`(?!(?:${ZWNJ}|${ZWJ}))\p{Cf}`,
+    "gu"
+  );
+  var LINE_SEPARATORS = new RegExp(
+    `[${String.fromCharCode(8232)}${String.fromCharCode(8233)}]`,
+    "g"
+  );
+
+  // src/config.ts
+  var REPLY_TIMEOUT_MINUTES = { min: 1, max: 60, default: 2 };
+  var MAX_ROUTABLE_BOTS = 20;
+  var DEFAULT_CONFIG = {
+    appId: "",
+    domain: "feishu",
+    botName: "",
+    dmAllowlist: [],
+    groupsEnabled: false,
+    groupAllowlist: [],
+    groupSenderAllowlist: [],
+    groupReplyMode: "in-place",
+    ownerOpenId: "",
+    personalSelfAtEnabled: false,
+    personalPollIntervalSec: 8,
+    personalChats: [],
+    routableBots: [],
+    meetingExcludedBots: [],
+    onItReaction: true,
+    showProgress: false,
+    replyTimeoutMinutes: REPLY_TIMEOUT_MINUTES.default
+  };
+  function toggleBotName(list, botName, included) {
+    const target = botName.trim();
+    if (!target) return [...list];
+    const rest = list.filter((name) => name.toLowerCase() !== target.toLowerCase());
+    return included ? [...rest, target] : rest;
+  }
+
   // src/panel/api.ts
   var NO_FRAME_MESSAGE = "\u8FD9\u4E2A\u9762\u677F\u9700\u8981\u5728 Orca \u684C\u9762\u5E94\u7528\u4E2D\u6253\u5F00\uFF1A\u5F53\u524D\u73AF\u5883\u6CA1\u6709 window.orca\uFF0C\u65E0\u6CD5\u8FDE\u63A5\u63D2\u4EF6 worker\u3002";
   function frameApi() {
@@ -488,9 +533,10 @@
     title,
     description,
     actions,
+    className,
     children
   }) {
-    return /* @__PURE__ */ u3("section", { class: "card", children: [
+    return /* @__PURE__ */ u3("section", { class: `card-section${className ? ` ${className}` : ""}`, children: [
       title || description || actions ? /* @__PURE__ */ u3("header", { class: "card-head", children: [
         /* @__PURE__ */ u3("div", { class: "card-head-text", children: [
           title ? /* @__PURE__ */ u3("h2", { class: "card-title", children: title }) : null,
@@ -498,7 +544,7 @@
         ] }),
         actions ? /* @__PURE__ */ u3("div", { class: "card-actions", children: actions }) : null
       ] }) : null,
-      children
+      /* @__PURE__ */ u3("div", { class: "card-surface", children })
     ] });
   }
   function Field({
@@ -513,12 +559,36 @@
       hint ? /* @__PURE__ */ u3("p", { class: "field-hint", children: hint }) : null
     ] });
   }
+  function TogglePill({
+    checked,
+    onChange,
+    disabled,
+    ariaLabel,
+    title,
+    tone = "primary"
+  }) {
+    return /* @__PURE__ */ u3(
+      "button",
+      {
+        type: "button",
+        class: `switch switch-${tone}`,
+        role: "switch",
+        "aria-checked": checked ? "true" : "false",
+        "aria-label": ariaLabel,
+        title,
+        disabled,
+        onClick: () => onChange(!checked),
+        children: /* @__PURE__ */ u3("span", { class: "switch-thumb" })
+      }
+    );
+  }
   function Switch({
     checked,
     onChange,
     label,
     hint,
-    disabled
+    disabled,
+    tone = "primary"
   }) {
     return /* @__PURE__ */ u3("label", { class: `switch-row ${disabled ? "is-disabled" : ""}`, children: [
       /* @__PURE__ */ u3("span", { class: "switch-text", children: [
@@ -529,7 +599,7 @@
         "button",
         {
           type: "button",
-          class: "switch",
+          class: `switch switch-${tone}`,
           role: "switch",
           "aria-checked": checked ? "true" : "false",
           disabled,
@@ -603,44 +673,6 @@
     ] });
   }
 
-  // src/text.ts
-  var ZWNJ = String.fromCharCode(8204);
-  var ZWJ = String.fromCharCode(8205);
-  var INLINE_UNRENDERABLE_RUN = new RegExp(
-    String.raw`(?:[\s\p{Cc}\p{Zl}\p{Zp}]|(?!(?:${ZWNJ}|${ZWJ}))\p{Cf})+`,
-    "gu"
-  );
-  var HANDOFF_FORMAT = new RegExp(
-    String.raw`(?!(?:${ZWNJ}|${ZWJ}))\p{Cf}`,
-    "gu"
-  );
-  var LINE_SEPARATORS = new RegExp(
-    `[${String.fromCharCode(8232)}${String.fromCharCode(8233)}]`,
-    "g"
-  );
-
-  // src/config.ts
-  var REPLY_TIMEOUT_MINUTES = { min: 1, max: 60, default: 2 };
-  var MAX_ROUTABLE_BOTS = 20;
-  var DEFAULT_CONFIG = {
-    appId: "",
-    domain: "feishu",
-    botName: "",
-    dmAllowlist: [],
-    groupsEnabled: false,
-    groupAllowlist: [],
-    groupSenderAllowlist: [],
-    groupReplyMode: "in-place",
-    ownerOpenId: "",
-    personalSelfAtEnabled: false,
-    personalPollIntervalSec: 8,
-    personalChats: [],
-    routableBots: [],
-    onItReaction: true,
-    showProgress: false,
-    replyTimeoutMinutes: REPLY_TIMEOUT_MINUTES.default
-  };
-
   // src/panel/state.ts
   function decideView(config) {
     return config.appId.trim() !== "" && config.hasSecret ? "settings" : "setup";
@@ -671,6 +703,7 @@
     "groupsEnabled",
     "groupReplyMode",
     "routableBots",
+    "meetingExcludedBots",
     "onItReaction",
     "showProgress",
     "replyTimeoutMinutes"
@@ -710,12 +743,17 @@
       groupSenderAllowlist: idsToText(config.groupSenderAllowlist),
       groupReplyMode: config.groupReplyMode,
       routableBots: [...config.routableBots],
+      meetingExcludedBots: [...config.meetingExcludedBots],
       onItReaction: config.onItReaction,
       showProgress: config.showProgress,
       replyTimeoutMinutes: config.replyTimeoutMinutes
     };
   }
+  var parsedIdLinesCache = /* @__PURE__ */ new Map();
+  var MAX_ID_LINES_CACHE = 16;
   function parseIdLines(text) {
+    const hit = parsedIdLinesCache.get(text);
+    if (hit) return [...hit];
     const seen = /* @__PURE__ */ new Set();
     const out = [];
     for (const raw of text.split(/\r?\n/)) {
@@ -725,7 +763,12 @@
       seen.add(value);
       out.push(value);
     }
-    return out;
+    if (parsedIdLinesCache.size >= MAX_ID_LINES_CACHE) {
+      const oldest = parsedIdLinesCache.keys().next().value;
+      if (oldest !== void 0) parsedIdLinesCache.delete(oldest);
+    }
+    parsedIdLinesCache.set(text, out);
+    return [...out];
   }
   function idsToText(ids) {
     return ids.join("\n");
@@ -754,6 +797,7 @@ ${value}` : value;
       groupSenderAllowlist: parseIdLines(draft.groupSenderAllowlist),
       groupReplyMode: draft.groupReplyMode,
       routableBots: draft.routableBots,
+      meetingExcludedBots: draft.meetingExcludedBots,
       onItReaction: draft.onItReaction,
       showProgress: draft.showProgress,
       replyTimeoutMinutes: draft.replyTimeoutMinutes
@@ -789,15 +833,26 @@ ${value}` : value;
     if (patch.groupsEnabled !== void 0) merged.groupsEnabled = patch.groupsEnabled;
     if (patch.groupReplyMode !== void 0) merged.groupReplyMode = patch.groupReplyMode;
     if (patch.routableBots !== void 0) merged.routableBots = [...patch.routableBots];
+    if (patch.meetingExcludedBots !== void 0) {
+      merged.meetingExcludedBots = [...patch.meetingExcludedBots];
+    }
     if (patch.onItReaction !== void 0) merged.onItReaction = patch.onItReaction;
     if (patch.showProgress !== void 0) merged.showProgress = patch.showProgress;
     if (patch.replyTimeoutMinutes !== void 0) {
       merged.replyTimeoutMinutes = patch.replyTimeoutMinutes;
     }
-    return draftToInput(merged);
+    const input = draftToInput(merged);
+    if (patch.meetingExcludedBots === void 0) delete input.meetingExcludedBots;
+    return input;
   }
   function buildTextSaveInput(saved, draft) {
-    return { ...draftToInput(draft, dirtyPersonalFields(draft, saved)), appId: saved.appId, domain: saved.domain };
+    const input = {
+      ...draftToInput(draft, dirtyPersonalFields(draft, saved)),
+      appId: saved.appId,
+      domain: saved.domain
+    };
+    delete input.meetingExcludedBots;
+    return input;
   }
   function addToList(list, id) {
     const value = id.trim();
@@ -806,6 +861,7 @@ ${value}` : value;
   }
   function buildRefusedSaveInput(saved, kind, id) {
     const input = draftToInput(draftFromConfig(saved));
+    delete input.meetingExcludedBots;
     if (kind === "dm") input.dmAllowlist = addToList(input.dmAllowlist, id);
     else if (kind === "group-sender") input.groupSenderAllowlist = addToList(input.groupSenderAllowlist, id);
     else input.groupAllowlist = addToList(input.groupAllowlist, id);
@@ -838,6 +894,9 @@ ${value}` : value;
     if (pendingDiscreteKeys.has("groupsEnabled")) merged.groupsEnabled = draft.groupsEnabled;
     if (pendingDiscreteKeys.has("groupReplyMode")) merged.groupReplyMode = draft.groupReplyMode;
     if (pendingDiscreteKeys.has("routableBots")) merged.routableBots = [...draft.routableBots];
+    if (pendingDiscreteKeys.has("meetingExcludedBots")) {
+      merged.meetingExcludedBots = [...draft.meetingExcludedBots];
+    }
     if (pendingDiscreteKeys.has("onItReaction")) merged.onItReaction = draft.onItReaction;
     if (pendingDiscreteKeys.has("showProgress")) merged.showProgress = draft.showProgress;
     if (pendingDiscreteKeys.has("replyTimeoutMinutes")) {
@@ -855,6 +914,8 @@ ${value}` : value;
         return draft.groupReplyMode === values.groupReplyMode;
       case "routableBots":
         return sameList(draft.routableBots, values.routableBots ?? []);
+      case "meetingExcludedBots":
+        return sameList(draft.meetingExcludedBots, values.meetingExcludedBots ?? []);
       case "onItReaction":
         return draft.onItReaction === values.onItReaction;
       case "showProgress":
@@ -879,6 +940,9 @@ ${value}` : value;
           break;
         case "routableBots":
           next = { ...next, routableBots: [...saved.routableBots] };
+          break;
+        case "meetingExcludedBots":
+          next = { ...next, meetingExcludedBots: [...saved.meetingExcludedBots] };
           break;
         case "onItReaction":
           next = { ...next, onItReaction: saved.onItReaction };
@@ -949,17 +1013,7 @@ ${value}` : value;
     }
   }
 
-  // src/panel/settings.tsx
-  function botOptions(bots, current) {
-    const options = bots.map((bot) => ({
-      value: bot.name,
-      label: bot.paused ? `${bot.name}\uFF08\u5DF2\u6682\u505C\uFF09` : bot.name
-    }));
-    if (current && !options.some((option) => option.value === current)) {
-      options.unshift({ value: current, label: `${current}\uFF08\u5F53\u524D\u914D\u7F6E\uFF09` });
-    }
-    return options;
-  }
+  // src/panel/tabs/access.tsx
   function formatRelativeTime(at, now = Date.now()) {
     if (!Number.isFinite(at) || at <= 0) return "\u65F6\u95F4\u672A\u77E5";
     const seconds = Math.max(0, Math.round((now - at) / 1e3));
@@ -972,69 +1026,956 @@ ${value}` : value;
     if (days < 30) return `${days} \u5929\u524D`;
     return new Date(at).toLocaleDateString();
   }
+  var REPLY_MODE_HINT = {
+    "in-place": "\u76F4\u63A5\u5728\u7FA4\u804A\u539F\u4F4D\u7F6E\u56DE\u590D\uFF0C\u7FA4\u5185\u6210\u5458\u53EF\u89C1\u3002",
+    thread: "\u6309\u89E6\u53D1\u6D88\u606F\u81EA\u52A8\u521B\u5EFA\u72EC\u7ACB\u8BDD\u9898\u56DE\u590D\uFF0C\u4FDD\u6301\u7FA4\u4E3B\u5C4F\u6574\u6D01\u3002",
+    "owner-dm": "\u7FA4\u5185\u4E0D\u52A0\u8868\u60C5\u3001\u4E0D\u53D1\u8FDB\u5EA6\u5361\u3001\u4E0D\u56DE\u590D\uFF1B\u7ED3\u679C\u5168\u90E8\u79C1\u804A\u89E6\u53D1\u8005\u5E76\u9644\u4E00\u952E\u56DE\u7FA4\u94FE\u63A5\u3002"
+  };
+  function AccessTab(props) {
+    const { config, draft, onDraftChange, onAutoSave, status, onAllowRefused, busy } = props;
+    const [savingRefusedId, setSavingRefusedId] = d2(null);
+    const [inspectDisabledGroups, setInspectDisabledGroups] = d2(false);
+    const dmCount = parseIdLines(draft.dmAllowlist).length;
+    const groupCount = parseIdLines(draft.groupAllowlist).length;
+    const groupSenderCount = parseIdLines(draft.groupSenderAllowlist).length;
+    const savedGroupCount = config.groupAllowlist.length;
+    const savedGroupSenderCount = config.groupSenderAllowlist.length;
+    const groupListDirty = parseIdLines(draft.groupAllowlist).join("\n") !== config.groupAllowlist.join("\n") || parseIdLines(draft.groupSenderAllowlist).join("\n") !== config.groupSenderAllowlist.join("\n");
+    const refused = status?.lastRefused ?? null;
+    const refusedList = refused?.kind === "dm" ? config.dmAllowlist : refused?.kind === "group-sender" ? config.groupSenderAllowlist : config.groupAllowlist;
+    const refusedPresent = refused ? refusedList.includes(refused.id) : false;
+    const refusedSaving = refused !== null && savingRefusedId === refused.id;
+    const refusedBadge = refused?.kind === "dm" ? "badge-accent" : refused?.kind === "group-sender" ? "badge-warn" : "badge-neutral";
+    const refusedKind = refused?.kind === "dm" ? "\u53D1\u9001\u8005 open_id" : refused?.kind === "group-sender" ? "\u7FA4\u53D1\u9001\u8005 open_id" : "\u7FA4 chat_id";
+    const refusedTitle = refused?.kind === "dm" ? "\u79C1\u804A DM" : refused?.kind === "group-sender" ? "\u7FA4\u53D1\u9001\u8005" : "\u7FA4\u804A";
+    const refusedAddLabel = refused?.kind === "dm" ? "\u7ACB\u5373\u52A0\u5165 DM \u540D\u5355" : refused?.kind === "group-sender" ? "\u7ACB\u5373\u52A0\u5165\u7FA4\u53D1\u9001\u8005\u540D\u5355" : "\u7ACB\u5373\u52A0\u5165\u7FA4\u5217\u8868";
+    const refusedCard = /* @__PURE__ */ u3(
+      Card,
+      {
+        title: "\u6700\u8FD1\u88AB\u62D2\u7EDD\u7684\u6765\u6E90",
+        description: "\u9ED8\u8BA4\u62D2\u7EDD\u65F6\u4EC5\u8BB0\u5F55\u6765\u6E90 ID\uFF0C\u4E0D\u8BB0\u5F55\u4EFB\u4F55\u6D88\u606F\u6B63\u6587\u3002",
+        children: refused ? /* @__PURE__ */ u3("div", { class: "refused", children: [
+          /* @__PURE__ */ u3("div", { class: "refused-head", children: [
+            /* @__PURE__ */ u3("span", { class: `badge ${refusedBadge}`, children: refusedTitle }),
+            /* @__PURE__ */ u3("span", { class: "refused-kind", children: refusedKind }),
+            /* @__PURE__ */ u3("span", { class: "refused-time", children: formatRelativeTime(refused.at) })
+          ] }),
+          /* @__PURE__ */ u3("code", { class: "refused-id", children: refused.id }),
+          /* @__PURE__ */ u3("div", { class: "actions", children: [
+            /* @__PURE__ */ u3(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: refusedPresent || busy || refusedSaving,
+                onClick: () => {
+                  if (refusedSaving) return;
+                  setSavingRefusedId(refused.id);
+                  void onAllowRefused(refused).finally(() => setSavingRefusedId(null));
+                },
+                children: refusedPresent ? "\u5DF2\u5728\u767D\u540D\u5355" : refusedAddLabel
+              }
+            ),
+            /* @__PURE__ */ u3("span", { class: "field-hint", children: (refused.kind === "group" || refused.kind === "group-sender") && !draft.groupsEnabled ? "\u70B9\u51FB\u7ACB\u5373\u751F\u6548\uFF1B\u8FD8\u9700\u4E0B\u65B9\u6253\u5F00\u300C\u5141\u8BB8\u7FA4\u804A\u300D\u3002" : "\u70B9\u51FB\u7ACB\u5373\u751F\u6548\uFF0C\u4E0D\u5F71\u54CD\u5176\u4ED6\u672A\u4FDD\u5B58\u8349\u7A3F\u3002" })
+          ] })
+        ] }) : /* @__PURE__ */ u3(
+          EmptyState,
+          {
+            title: "\u6682\u65E0\u88AB\u62D2\u7EDD\u7684\u6765\u6E90",
+            hint: "\u672A\u6388\u6743\u8D26\u53F7\u6216\u7FA4\u804A\u53D1\u6D88\u606F\u65F6\uFF0C\u8FD9\u91CC\u4F1A\u51FA\u73B0\u5176 open_id / chat_id \u4F9B\u4E00\u952E\u653E\u884C\u3002"
+          }
+        )
+      }
+    );
+    return /* @__PURE__ */ u3(S, { children: [
+      refused ? refusedCard : null,
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u79C1\u804A\u8BBF\u95EE",
+          description: "\u9ED8\u8BA4\u62D2\u7EDD\u672A\u6388\u6743\u79C1\u804A\uFF1B\u626B\u7801\u6388\u6743\u4F1A\u81EA\u52A8\u52A0\u5165\u626B\u7801\u4EBA\u7684 open_id\u3002",
+          actions: /* @__PURE__ */ u3("span", { class: "value-chip", children: [
+            dmCount,
+            " \u4EBA"
+          ] }),
+          children: /* @__PURE__ */ u3(
+            Field,
+            {
+              label: "DM \u5141\u8BB8\u7684 open_id",
+              htmlFor: "dm-allowlist",
+              hint: "\u6BCF\u884C\u4E00\u4E2A\uFF0C\u652F\u6301 # \u6CE8\u91CA\uFF1B\u4FEE\u6539\u540E\u70B9\u51FB\u5E95\u90E8\u300C\u4FDD\u5B58\u66F4\u6539\u300D\u751F\u6548\u3002",
+              children: /* @__PURE__ */ u3(
+                "textarea",
+                {
+                  class: "textarea",
+                  rows: 3,
+                  id: "dm-allowlist",
+                  value: draft.dmAllowlist,
+                  placeholder: "ou_owner_example",
+                  onInput: (event) => onDraftChange({ dmAllowlist: event.currentTarget.value })
+                }
+              )
+            }
+          )
+        }
+      ),
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u7FA4\u804A\u8BBF\u95EE",
+          description: "\u4E25\u683C\u53CC\u767D\u540D\u5355\uFF1A\u5FC5\u987B\u540C\u65F6\u547D\u4E2D\u7FA4 chat_id \u4E0E\u7FA4\u5185\u53D1\u9001\u8005 open_id\uFF0C\u4E14\u76F4\u63A5 @\u673A\u5668\u4EBA\uFF08@\u6240\u6709\u4EBA\u4E0D\u7B97\uFF09\u3002",
+          actions: /* @__PURE__ */ u3("span", { class: "value-chip", children: draft.groupsEnabled ? `${groupCount} \u7FA4 \xB7 ${groupSenderCount} \u4EBA` : "\u5DF2\u5173\u95ED" }),
+          children: [
+            /* @__PURE__ */ u3(
+              Switch,
+              {
+                checked: draft.groupsEnabled,
+                onChange: (checked) => onAutoSave({ groupsEnabled: checked }),
+                label: "\u5141\u8BB8\u7FA4\u804A",
+                hint: "\u7ACB\u5373\u751F\u6548\uFF1B\u5173\u95ED\u540E\u4FDD\u7559\u4E0B\u65B9\u5DF2\u586B\u5199\u7684\u767D\u540D\u5355\uFF0C\u4E0D\u4F1A\u6E05\u7A7A\u3002"
+              }
+            ),
+            draft.groupsEnabled ? /* @__PURE__ */ u3("div", { class: "readiness-row", "aria-label": "\u7FA4\u804A\u89E6\u53D1\u6761\u4EF6\u72B6\u6001", children: [
+              /* @__PURE__ */ u3("span", { class: "readiness-chip is-ok", children: "\u2713 \u5DF2\u5F00\u542F\u7FA4\u804A" }),
+              /* @__PURE__ */ u3("span", { class: `readiness-chip ${groupCount > 0 ? "is-ok" : "is-missing"}`, children: groupCount > 0 ? `\u2713 \u7FA4\u540D\u5355 ${groupCount}` : "\u25CB \u7F3A\u5C11\u7FA4 chat_id" }),
+              /* @__PURE__ */ u3("span", { class: `readiness-chip ${groupSenderCount > 0 ? "is-ok" : "is-missing"}`, children: groupSenderCount > 0 ? `\u2713 \u53D1\u9001\u8005 ${groupSenderCount}` : "\u25CB \u7F3A\u5C11\u53D1\u9001\u8005" }),
+              /* @__PURE__ */ u3("span", { class: "readiness-chip", children: "\u9700\u76F4\u63A5 @\u673A\u5668\u4EBA" })
+            ] }) : /* @__PURE__ */ u3("div", { class: "collapsed-summary", children: [
+              /* @__PURE__ */ u3("span", { class: "field-hint", children: [
+                "\u7FA4\u804A\u5DF2\u5173\u95ED\uFF08\u5DF2\u4FDD\u5B58 ",
+                savedGroupCount,
+                " \u7FA4\u3001",
+                savedGroupSenderCount,
+                " \u53D1\u9001\u8005",
+                groupListDirty ? "\uFF1B\u542B\u672A\u4FDD\u5B58\u8349\u7A3F" : "",
+                "\uFF09\u3002"
+              ] }),
+              /* @__PURE__ */ u3(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => setInspectDisabledGroups((v3) => !v3),
+                  children: inspectDisabledGroups ? "\u6536\u8D77" : groupListDirty ? "\u67E5\u770B\u8349\u7A3F" : "\u67E5\u770B\u5DF2\u4FDD\u5B58"
+                }
+              )
+            ] }),
+            draft.groupsEnabled || inspectDisabledGroups ? /* @__PURE__ */ u3(S, { children: [
+              /* @__PURE__ */ u3(Field, { label: "\u7FA4 chat_id \u767D\u540D\u5355", htmlFor: "group-allowlist", hint: "\u6BCF\u884C\u4E00\u4E2A\uFF1B\u5173\u95ED\u7FA4\u804A\u65F6\u53EA\u8BFB\u3002", children: /* @__PURE__ */ u3(
+                "textarea",
+                {
+                  class: "textarea",
+                  rows: 3,
+                  id: "group-allowlist",
+                  value: draft.groupAllowlist,
+                  placeholder: "oc_group_example",
+                  disabled: !draft.groupsEnabled,
+                  onInput: (event) => onDraftChange({ groupAllowlist: event.currentTarget.value })
+                }
+              ) }),
+              /* @__PURE__ */ u3(
+                Field,
+                {
+                  label: "\u7FA4\u5185\u53D1\u9001\u8005 open_id \u767D\u540D\u5355\uFF08\u5FC5\u586B\uFF09",
+                  htmlFor: "group-senders",
+                  hint: "\u7559\u7A7A\u8868\u793A\u7FA4\u5185\u65E0\u4EBA\u53EF\u89E6\u53D1 Bot\uFF0C\u5355\u9760\u7FA4\u767D\u540D\u5355\u4E0D\u4F1A\u653E\u884C\u6574\u7FA4\u3002",
+                  children: /* @__PURE__ */ u3(
+                    "textarea",
+                    {
+                      class: "textarea",
+                      rows: 3,
+                      id: "group-senders",
+                      value: draft.groupSenderAllowlist,
+                      placeholder: "ou_owner_example",
+                      disabled: !draft.groupsEnabled,
+                      onInput: (event) => onDraftChange({ groupSenderAllowlist: event.currentTarget.value })
+                    }
+                  )
+                }
+              ),
+              /* @__PURE__ */ u3(
+                Field,
+                {
+                  label: "\u7FA4\u89E6\u53D1\u540E\u7684\u56DE\u590D\u4F4D\u7F6E",
+                  htmlFor: "group-reply",
+                  hint: REPLY_MODE_HINT[draft.groupReplyMode],
+                  children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+                    /* @__PURE__ */ u3(
+                      "select",
+                      {
+                        class: "select",
+                        id: "group-reply",
+                        value: draft.groupReplyMode,
+                        disabled: !draft.groupsEnabled || busy,
+                        onChange: (event) => onAutoSave({
+                          groupReplyMode: event.currentTarget.value
+                        }),
+                        children: [
+                          /* @__PURE__ */ u3("option", { value: "in-place", children: "\u7FA4\u5185\u56DE\u590D" }),
+                          /* @__PURE__ */ u3("option", { value: "thread", children: "\u8BDD\u9898\u56DE\u590D" }),
+                          /* @__PURE__ */ u3("option", { value: "owner-dm", children: "\u4EC5\u79C1\u804A\u53D1\u9001\u8005" })
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ u3(Chevron, {})
+                  ] })
+                }
+              )
+            ] }) : null
+          ]
+        }
+      ),
+      !refused ? refusedCard : null
+    ] });
+  }
+
+  // src/panel/tabs/application.tsx
+  function ApplicationTab(props) {
+    const { config, draft, authMethod, onReauthorize, onManualSetup, onClearSecret } = props;
+    return /* @__PURE__ */ u3(S, { children: [
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u5E94\u7528\u4FE1\u606F",
+          description: "\u66F4\u6362\u98DE\u4E66\u5E94\u7528\u6216\u66F4\u65B0\u51ED\u636E\u65F6\uFF0C\u53EF\u91CD\u65B0\u626B\u7801\u6388\u6743\u6216\u5207\u6362\u4E3A\u624B\u52A8\u586B\u5199\u3002",
+          children: [
+            /* @__PURE__ */ u3("dl", { class: "info-list", children: [
+              /* @__PURE__ */ u3("div", { class: "info-row", children: [
+                /* @__PURE__ */ u3("dt", { children: "\u5E94\u7528 ID" }),
+                /* @__PURE__ */ u3("dd", { class: "mono", children: config.appId || draft.appId || "\u672A\u914D\u7F6E" })
+              ] }),
+              /* @__PURE__ */ u3("div", { class: "info-row", children: [
+                /* @__PURE__ */ u3("dt", { children: "\u5F00\u653E\u5E73\u53F0" }),
+                /* @__PURE__ */ u3("dd", { children: DOMAIN_LABEL[config.domain] })
+              ] }),
+              /* @__PURE__ */ u3("div", { class: "info-row", children: [
+                /* @__PURE__ */ u3("dt", { children: "App Secret" }),
+                /* @__PURE__ */ u3("dd", { children: config.hasSecret ? "\u5DF2\u4FDD\u5B58\u5230\u7CFB\u7EDF\u5BC6\u94A5\u5E93" : "\u672A\u4FDD\u5B58" })
+              ] }),
+              /* @__PURE__ */ u3("div", { class: "info-row", children: [
+                /* @__PURE__ */ u3("dt", { children: "\u63A5\u5165\u72B6\u6001" }),
+                /* @__PURE__ */ u3("dd", { children: authMethod })
+              ] })
+            ] }),
+            /* @__PURE__ */ u3("div", { class: "divider" }),
+            /* @__PURE__ */ u3("div", { class: "actions", children: [
+              /* @__PURE__ */ u3("button", { type: "button", class: "btn", onClick: onReauthorize, children: "\u91CD\u65B0\u6388\u6743" }),
+              /* @__PURE__ */ u3("button", { type: "button", class: "btn", onClick: onManualSetup, children: "\u624B\u52A8\u586B\u5199" })
+            ] })
+          ]
+        }
+      ),
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u6743\u9650\u4E0E\u4E8B\u4EF6",
+          description: "\u4F7F\u7528\u6700\u5C0F\u6743\u9650\u6A21\u677F\uFF087 \u9879\u6743\u9650 \xB7 1 \u9879\u4E8B\u4EF6\uFF09\uFF0C\u4E0D\u4E0B\u8F7D\u56FE\u7247\u3001\u6587\u4EF6\u6216\u97F3\u89C6\u9891\u5185\u5BB9\u3002",
+          children: [
+            /* @__PURE__ */ u3("p", { class: "body-text", children: "\u5728\u5F00\u653E\u5E73\u53F0\u786E\u8BA4\u5E94\u7528\u5DF2\u53D1\u5E03\uFF0C\u5E76\u91C7\u7528\u300C\u957F\u8FDE\u63A5\uFF08WebSocket\uFF09\u300D\u65B9\u5F0F\u63A5\u6536\u6D88\u606F\u4E8B\u4EF6\u3002\u626B\u7801\u6388\u6743\u4F1A\u5C1D\u8BD5\u6309\u6A21\u677F\u9884\u586B\u6743\u9650\uFF1B\u79DF\u6237\u9650\u5236\u65F6\u53EF\u5728\u5F00\u653E\u5E73\u53F0\u624B\u52A8\u8865\u9F50\u3002" }),
+            /* @__PURE__ */ u3("details", { class: "inline-details", children: [
+              /* @__PURE__ */ u3("summary", { class: "inline-details-summary", children: "\u67E5\u770B\u5B8C\u6574\u6743\u9650\u4E0E\u4E8B\u4EF6\u6E05\u5355" }),
+              /* @__PURE__ */ u3("ul", { class: "cmd-cheat-list", children: [
+                /* @__PURE__ */ u3("li", { children: [
+                  /* @__PURE__ */ u3("code", { children: "im:message" }),
+                  " / ",
+                  /* @__PURE__ */ u3("code", { children: "im:message.p2p_msg:readonly" }),
+                  " / ",
+                  /* @__PURE__ */ u3("code", { children: "im:message.group_at_msg:readonly" })
+                ] }),
+                /* @__PURE__ */ u3("li", { children: [
+                  /* @__PURE__ */ u3("code", { children: "im:message:send_as_bot" }),
+                  " / ",
+                  /* @__PURE__ */ u3("code", { children: "im:message.reactions:write_only" })
+                ] }),
+                /* @__PURE__ */ u3("li", { children: [
+                  /* @__PURE__ */ u3("code", { children: "im:chat:readonly" }),
+                  " / ",
+                  /* @__PURE__ */ u3("code", { children: "im:chat.members:read" })
+                ] }),
+                /* @__PURE__ */ u3("li", { children: [
+                  "\u8BA2\u9605\u4E8B\u4EF6\uFF1A",
+                  /* @__PURE__ */ u3("code", { children: "im.message.receive_v1" }),
+                  "\uFF08\u957F\u8FDE\u63A5\uFF09"
+                ] })
+              ] })
+            ] })
+          ]
+        }
+      ),
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u5371\u9669\u64CD\u4F5C",
+          description: "\u6E05\u9664 App Secret \u4F1A\u65AD\u5F00 Bot \u8FDE\u63A5\uFF0C\u4F46\u4F1A\u4FDD\u7559\u767D\u540D\u5355\u3001Bot \u9009\u62E9\u4E0E\u4E2A\u4EBA\u81EA @ \u89C4\u5219\u3002",
+          className: "card-danger",
+          children: /* @__PURE__ */ u3("div", { class: "actions", children: /* @__PURE__ */ u3(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-danger",
+              disabled: !config.hasSecret,
+              onClick: onClearSecret,
+              children: "\u6E05\u9664\u5BC6\u94A5"
+            }
+          ) })
+        }
+      )
+    ] });
+  }
+
+  // src/panel/tabs/connection.tsx
+  function botOptions(bots, current) {
+    const options = bots.map((bot) => ({
+      value: bot.name,
+      label: bot.paused ? `${bot.name}\uFF08\u5DF2\u6682\u505C\uFF09` : bot.name
+    }));
+    if (current && !options.some((option) => option.value === current)) {
+      options.unshift({ value: current, label: `${current}\uFF08\u5F53\u524D\u914D\u7F6E\uFF09` });
+    }
+    return options;
+  }
+  function ConnectionTab(props) {
+    const {
+      draft,
+      bots,
+      botsError,
+      botsLoading,
+      busy,
+      onDraftChange,
+      onAutoSave,
+      onToggleMeetingExcluded,
+      onRefreshBots
+    } = props;
+    const options = T2(() => botOptions(bots, draft.botName), [bots, draft.botName]);
+    const matrixRows = T2(() => {
+      const routableSet = new Set(draft.routableBots.map((n2) => n2.toLowerCase()));
+      const excludedSet = new Set(draft.meetingExcludedBots.map((n2) => n2.toLowerCase()));
+      const discoveredLower = new Set(bots.map((b2) => b2.name.toLowerCase()));
+      const rows = bots.map((bot) => {
+        const lower = bot.name.toLowerCase();
+        return {
+          key: bot.id || bot.name,
+          name: bot.name,
+          hint: bot.paused ? "\u5DF2\u6682\u505C" : bot.agent || "Orca Bot",
+          discovered: true,
+          paused: bot.paused,
+          routable: routableSet.has(lower),
+          meetingExcluded: excludedSet.has(lower)
+        };
+      });
+      for (const savedName of draft.meetingExcludedBots) {
+        const lower = savedName.toLowerCase();
+        if (discoveredLower.has(lower)) continue;
+        rows.push({
+          key: `saved-${savedName}`,
+          name: savedName,
+          hint: "\u79BB\u7EBF \xB7 \u5DF2\u4FDD\u5B58",
+          discovered: false,
+          paused: false,
+          routable: routableSet.has(lower),
+          meetingExcluded: true
+        });
+      }
+      return rows;
+    }, [bots, draft.routableBots, draft.meetingExcludedBots]);
+    const routingAtLimit = draft.routableBots.length >= MAX_ROUTABLE_BOTS;
+    return /* @__PURE__ */ u3(S, { children: [
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u9ED8\u8BA4\u8DEF\u7531",
+          actions: /* @__PURE__ */ u3(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: busy || botsLoading,
+              onClick: onRefreshBots,
+              children: botsLoading ? "\u5237\u65B0\u4E2D\u2026" : "\u5237\u65B0 Bot \u5217\u8868"
+            }
+          ),
+          children: [
+            /* @__PURE__ */ u3("div", { class: "inline-setting-row", children: [
+              /* @__PURE__ */ u3("div", { class: "inline-setting-text", children: [
+                /* @__PURE__ */ u3("label", { class: "inline-setting-label", htmlFor: "target-bot", children: "\u9ED8\u8BA4\u4E3B Bot" }),
+                /* @__PURE__ */ u3("span", { class: "field-hint", children: "\u672A\u6307\u5B9A /BotName \u65F6\u7531\u6B64 Bot \u5904\u7406" })
+              ] }),
+              /* @__PURE__ */ u3("div", { class: "select-wrap inline-setting-select", children: [
+                /* @__PURE__ */ u3(
+                  "select",
+                  {
+                    class: "select select-compact",
+                    id: "target-bot",
+                    value: draft.botName,
+                    disabled: busy,
+                    onChange: (event) => onAutoSave({ botName: event.currentTarget.value }),
+                    children: [
+                      draft.botName === "" ? /* @__PURE__ */ u3("option", { value: "", disabled: true, children: "\u9009\u62E9\u4E00\u4E2A Orca Bot" }) : null,
+                      options.map((option) => /* @__PURE__ */ u3("option", { value: option.value, children: option.label }, option.value))
+                    ]
+                  }
+                ),
+                /* @__PURE__ */ u3(Chevron, {})
+              ] })
+            ] }),
+            botsError ? /* @__PURE__ */ u3(Alert, { tone: "warning", children: [
+              "\u8BFB\u53D6 Bot \u5217\u8868\u5931\u8D25\uFF1A",
+              botsError
+            ] }) : null
+          ]
+        }
+      ),
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "Bot \u6743\u9650\u77E9\u9635",
+          description: "\u7EDF\u4E00\u7BA1\u7406\u6BCF\u4E2A Bot \u7684 /BotName \u591A\u8DEF\u7531\u6388\u6743\u4E0E /meet \u4F1A\u8BAE\u4E0A\u4E0B\u6587\u9694\u79BB\uFF1B\u4E24\u9879\u76F8\u4E92\u72EC\u7ACB\u3002",
+          actions: /* @__PURE__ */ u3("span", { class: "value-chip", children: [
+            "\u8DEF\u7531 ",
+            draft.routableBots.length,
+            "/",
+            MAX_ROUTABLE_BOTS,
+            " \xB7 \u9694\u79BB ",
+            draft.meetingExcludedBots.length
+          ] }),
+          children: [
+            matrixRows.length === 0 ? /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u5148\u5237\u65B0 Bot \u5217\u8868\u3002\u5217\u8868\u4E3A\u7A7A\u65F6\u65E0\u6CD5\u52FE\u9009\uFF1B\u5DF2\u4FDD\u5B58\u7684\u8DEF\u7531\u4E0E\u9694\u79BB\u540D\u5355\u4F1A\u4FDD\u7559\u3002" }) : /* @__PURE__ */ u3("div", { class: "bot-matrix", role: "group", "aria-label": "Bot \u6743\u9650\u77E9\u9635", children: [
+              /* @__PURE__ */ u3("div", { class: "bot-matrix-head", "aria-hidden": "true", children: [
+                /* @__PURE__ */ u3("span", { children: "Bot" }),
+                /* @__PURE__ */ u3("span", { children: "\u5141\u8BB8\u8DEF\u7531" }),
+                /* @__PURE__ */ u3("span", { children: "\u9694\u79BB\u4F1A\u8BAE" })
+              ] }),
+              matrixRows.map((row) => {
+                const isPrimary = draft.botName.trim() !== "" && row.name.toLowerCase() === draft.botName.trim().toLowerCase();
+                return /* @__PURE__ */ u3("div", { class: "bot-matrix-row", children: [
+                  /* @__PURE__ */ u3("div", { class: "bot-matrix-info", children: [
+                    /* @__PURE__ */ u3("span", { class: "bot-matrix-name", children: [
+                      row.name,
+                      isPrimary ? /* @__PURE__ */ u3("span", { class: "badge badge-accent", children: "\u4E3B" }) : null
+                    ] }),
+                    /* @__PURE__ */ u3("span", { class: "bot-matrix-hint", children: row.hint })
+                  ] }),
+                  /* @__PURE__ */ u3("div", { class: "bot-matrix-controls", children: [
+                    /* @__PURE__ */ u3(
+                      "div",
+                      {
+                        class: `matrix-toggle ${!row.discovered || isPrimary && !row.routable ? "is-disabled" : ""}`,
+                        title: isPrimary && !row.routable ? "\u5F53\u524D\u4E3B Bot \u9ED8\u8BA4\u652F\u6301\u663E\u5F0F /BotName \u8DEF\u7531\uFF0C\u65E0\u9700\u5360\u7528\u591A\u8DEF\u7531\u540D\u989D" : !row.discovered ? "\u672A\u5728\u672C\u5730\u53D1\u73B0\u8BE5 Bot\uFF0C\u65E0\u6CD5\u4FEE\u6539\u8DEF\u7531\u6388\u6743" : "\u5141\u8BB8\u901A\u8FC7 /BotName \u6307\u5B9A\u8DEF\u7531\u5230\u8BE5 Bot",
+                        children: [
+                          /* @__PURE__ */ u3("span", { class: "matrix-toggle-label", children: "\u8DEF\u7531" }),
+                          /* @__PURE__ */ u3(
+                            TogglePill,
+                            {
+                              checked: isPrimary ? true : row.routable,
+                              disabled: busy || !row.discovered || isPrimary && !row.routable || !row.routable && routingAtLimit,
+                              ariaLabel: isPrimary && !row.routable ? `${row.name} \u4E3B Bot \u9ED8\u8BA4\u5141\u8BB8\u8DEF\u7531` : `${row.name} \u5141\u8BB8\u8DEF\u7531`,
+                              onChange: (checked) => {
+                                const next = toggleBotName(draft.routableBots, row.name, checked);
+                                onAutoSave({ routableBots: next });
+                              }
+                            }
+                          )
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ u3(
+                      "div",
+                      {
+                        class: "matrix-toggle",
+                        title: "\u5F00\u542F\u540E\u7981\u6B62\u901A\u8FC7 /meet \u5411\u8BE5 Bot \u6CE8\u5165\u4F1A\u8BAE\u8F6C\u5199\u3001\u804A\u5929\u4E0E\u5171\u4EAB\u6587\u6863",
+                        children: [
+                          /* @__PURE__ */ u3("span", { class: "matrix-toggle-label", children: "\u9694\u4F1A" }),
+                          /* @__PURE__ */ u3(
+                            TogglePill,
+                            {
+                              checked: row.meetingExcluded,
+                              disabled: busy,
+                              tone: "amber",
+                              ariaLabel: `${row.name} \u9694\u79BB\u4F1A\u8BAE`,
+                              onChange: (checked) => onToggleMeetingExcluded(row.name, checked)
+                            }
+                          )
+                        ]
+                      }
+                    )
+                  ] })
+                ] }, row.key);
+              })
+            ] }),
+            routingAtLimit ? /* @__PURE__ */ u3("p", { class: "field-hint", children: [
+              "\u591A Bot \u8DEF\u7531\u6700\u591A\u52FE\u9009 ",
+              MAX_ROUTABLE_BOTS,
+              " \u4E2A\uFF0C\u8BF7\u5148\u53D6\u6D88\u4E00\u9879\u518D\u6DFB\u52A0\uFF08\u4F1A\u8BAE\u9694\u79BB\u4E0D\u9650\u6570\u91CF\uFF09\u3002"
+            ] }) : null,
+            /* @__PURE__ */ u3("details", { class: "inline-details", children: [
+              /* @__PURE__ */ u3("summary", { class: "inline-details-summary", children: "\u67E5\u770B\u98DE\u4E66\u5185\u7F6E\u547D\u4EE4\u901F\u67E5" }),
+              /* @__PURE__ */ u3("ul", { class: "cmd-cheat-list", children: [
+                /* @__PURE__ */ u3("li", { children: [
+                  /* @__PURE__ */ u3("code", { children: "/new [\u95EE\u9898]" }),
+                  " \u2014 \u91CD\u7F6E\u5F53\u524D\u4F1A\u8BDD\u6620\u5C04\uFF08\u53EF\u76F4\u63A5\u8DDF\u65B0\u95EE\u9898\uFF09"
+                ] }),
+                /* @__PURE__ */ u3("li", { children: [
+                  /* @__PURE__ */ u3("code", { children: "/meet [\u95EE\u9898]" }),
+                  " \u2014 \u67E5\u5F53\u524D\u6D3B\u8DC3\u4F1A\u8BAE\uFF0C\u6216\u5E26\u5B9E\u65F6\u5B57\u5E55\u4E0E\u5171\u4EAB\u6587\u6863\u63D0\u95EE"
+                ] }),
+                /* @__PURE__ */ u3("li", { children: [
+                  /* @__PURE__ */ u3("code", { children: "/meet /Bot \u9700\u6C42" }),
+                  " \u2014 \u5E26\u4F1A\u8BAE\u4E0A\u4E0B\u6587\u4E00\u952E\u6D3E\u7ED9\u6307\u5B9A Bot \u65B0\u4F1A\u8BDD\u5904\u7406"
+                ] }),
+                /* @__PURE__ */ u3("li", { children: [
+                  /* @__PURE__ */ u3("code", { children: "/chats [Bot]" }),
+                  " \xB7 ",
+                  /* @__PURE__ */ u3("code", { children: "/use \u5E8F\u53F7" }),
+                  " \u2014 \u67E5\u770B\u5E76\u5207\u6362\u4E2A\u4EBA\u79C1\u804A\u5386\u53F2/\u684C\u9762\u4F1A\u8BDD"
+                ] }),
+                /* @__PURE__ */ u3("li", { children: [
+                  /* @__PURE__ */ u3("code", { children: "/status [Bot]" }),
+                  " \u2014 \u67E5\u770B\u5F53\u524D\u7ED1\u5B9A\u4F1A\u8BDD\u4E0E\u6D3B\u8DC3\u4F1A\u8BAE\u6982\u89C8"
+                ] })
+              ] })
+            ] })
+          ]
+        }
+      ),
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u56DE\u590D\u4E0E\u53CD\u9988\u4F53\u9A8C",
+          description: "\u63A7\u5236\u6BCF\u6761\u6D88\u606F\u7684\u6700\u957F\u7B49\u5F85\u65F6\u957F\u3001\u5904\u7406\u4E2D\u8868\u60C5\u4E0E\u8FDB\u5EA6\u5361\u7247\u3002\u6240\u6709\u66F4\u6539\u81EA\u52A8\u4FDD\u5B58\u3002",
+          children: [
+            /* @__PURE__ */ u3("div", { class: "setting-block", children: [
+              /* @__PURE__ */ u3("div", { class: "setting-block-head", children: [
+                /* @__PURE__ */ u3("span", { class: "field-label", children: "\u56DE\u590D\u6700\u957F\u7B49\u5F85" }),
+                /* @__PURE__ */ u3("span", { class: "value-chip", children: [
+                  draft.replyTimeoutMinutes,
+                  " \u5206\u949F"
+                ] })
+              ] }),
+              /* @__PURE__ */ u3(
+                "input",
+                {
+                  class: "range",
+                  type: "range",
+                  min: REPLY_TIMEOUT_MINUTES.min,
+                  max: REPLY_TIMEOUT_MINUTES.max,
+                  step: 1,
+                  value: draft.replyTimeoutMinutes,
+                  "aria-label": "\u6700\u957F\u7B49\u5F85\u5206\u949F\u6570",
+                  onInput: (event) => onDraftChange({ replyTimeoutMinutes: Number(event.currentTarget.value) }),
+                  onChange: (event) => onAutoSave({ replyTimeoutMinutes: Number(event.currentTarget.value) })
+                }
+              ),
+              /* @__PURE__ */ u3("div", { class: "range-scale", children: [
+                /* @__PURE__ */ u3("span", { children: [
+                  REPLY_TIMEOUT_MINUTES.min,
+                  " \u5206\u949F"
+                ] }),
+                /* @__PURE__ */ u3("span", { children: [
+                  "\u9ED8\u8BA4 ",
+                  REPLY_TIMEOUT_MINUTES.default,
+                  " \u5206\u949F \xB7 \u8D85\u65F6\u4E0D\u53D6\u6D88 Orca \u56DE\u5408"
+                ] }),
+                /* @__PURE__ */ u3("span", { children: [
+                  REPLY_TIMEOUT_MINUTES.max,
+                  " \u5206\u949F"
+                ] })
+              ] })
+            ] }),
+            /* @__PURE__ */ u3("div", { class: "divider" }),
+            /* @__PURE__ */ u3(
+              Switch,
+              {
+                checked: draft.onItReaction,
+                onChange: (checked) => onAutoSave({ onItReaction: checked }),
+                label: "\u5904\u7406\u65F6\u6DFB\u52A0\u72B6\u6001\u8868\u60C5\uFF08OnIt\uFF09",
+                hint: "\u5B8C\u6210\u540E\u81EA\u52A8\u79FB\u9664\uFF1B\u4E0D\u652F\u6301 OnIt \u65F6\u81EA\u52A8\u56DE\u9000 EYES / THUMBSUP\u3002\u7FA4\u804A\u9009\u300C\u4EC5\u79C1\u804A\u53D1\u9001\u8005\u300D\u65F6\u4E0D\u52A0\u8868\u60C5\u3002"
+              }
+            ),
+            /* @__PURE__ */ u3("div", { class: "divider" }),
+            /* @__PURE__ */ u3(
+              Switch,
+              {
+                checked: draft.showProgress,
+                onChange: (checked) => onAutoSave({ showProgress: checked }),
+                label: "\u540C\u6B65\u5904\u7406\u8FC7\u7A0B\uFF08\u539F\u5730\u66F4\u65B0\u8FDB\u5EA6\u5361\uFF09",
+                hint: "\u7FA4\u804A\u53EA\u53D1\u57FA\u7840\u5361\uFF08\u72B6\u6001\u4E0E\u5DE5\u5177\u540D\uFF09\uFF1B\u601D\u8003\u6458\u8981\u4E0E\u547D\u4EE4\u8BE6\u60C5\u4EC5\u79C1\u804A\u53D1\u7ED9 DM \u767D\u540D\u5355\u6210\u5458\u5E76\u8131\u654F\u3002"
+              }
+            )
+          ]
+        }
+      )
+    ] });
+  }
+
+  // src/panel/tabs/personal.tsx
+  var REPLY_AS_LABEL = {
+    bot: "Bot \u8BDD\u9898",
+    "owner-dm": "\u4EC5\u79C1\u804A\u6211",
+    user: "\u672C\u4EBA\u8BDD\u9898"
+  };
+  var FOLLOWUP_LABEL = {
+    owner: "\u81EA\u52A8\u7EED\u804A",
+    explicit: "\u6BCF\u6B21\u9700 @"
+  };
+  var REPLY_AS_HINT = {
+    bot: "\u4F7F\u7528\u98DE\u4E66\u5E94\u7528 Bot \u8EAB\u4EFD\u56DE\u590D\u5230\u7ED1\u5B9A\u8BDD\u9898\uFF0C\u9700\u8FDE\u63A5 Bot \u5E94\u7528\u3002",
+    "owner-dm": "\u4EC5\u79C1\u804A\u56DE\u590D\u7ED9 Owner \u672C\u4EBA\u5E76\u9644\u56DE\u7FA4\u94FE\u63A5\uFF0C\u7FA4\u5185\u5B8C\u5168\u9759\u9ED8\u3002",
+    user: "\u4EE5\u672C\u673A lark-cli \u672C\u4EBA\u8EAB\u4EFD\u56DE\u590D\u8BDD\u9898\uFF08\u9700 im:message.send_as_user\uFF09\uFF0C\u53EF\u72EC\u7ACB\u4E8E Bot \u5E94\u7528\u8FD0\u884C\u3002"
+  };
+  function PersonalTab({ draft, status, onDraftChange }) {
+    const rules = draft.personalChats;
+    const validInterval = validPollInterval(draft.personalPollIntervalSec);
+    const [expandedSet, setExpandedSet] = d2(() => {
+      const initial = /* @__PURE__ */ new Set();
+      if (rules.length <= 1 && rules.length > 0) initial.add(0);
+      rules.forEach((r3, idx) => {
+        if (!r3.chatId.trim()) initial.add(idx);
+      });
+      return initial;
+    });
+    const setRules = (next) => onDraftChange({ personalChats: next });
+    const update = (i3, patch) => setRules(rules.map((r3, j3) => j3 === i3 ? { ...r3, ...patch } : r3));
+    const toggleRule = (index) => {
+      setExpandedSet((prev) => {
+        const next = new Set(prev);
+        if (next.has(index)) next.delete(index);
+        else next.add(index);
+        return next;
+      });
+    };
+    const addRule = () => {
+      const nextIndex = rules.length;
+      setRules([...rules, { chatId: "", chatType: "group", replyAs: "bot", followUp: "owner" }]);
+      setExpandedSet((prev) => {
+        const next = new Set(prev);
+        next.add(nextIndex);
+        return next;
+      });
+    };
+    const removeRule = (index) => {
+      setRules(rules.filter((_2, j3) => j3 !== index));
+      setExpandedSet((prev) => {
+        const next = /* @__PURE__ */ new Set();
+        for (const idx of prev) {
+          if (idx < index) next.add(idx);
+          else if (idx > index) next.add(idx - 1);
+        }
+        return next;
+      });
+    };
+    return /* @__PURE__ */ u3(S, { children: [
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u4E2A\u4EBA\u81EA @\uFF08lark-cli\uFF09",
+          description: "\u901A\u8FC7\u672C\u673A\u7528\u6237\u6388\u6743\u76D1\u542C\u767D\u540D\u5355\u4F1A\u8BDD\u4E2D\u672C\u4EBA\u53D1\u51FA\u7684\u6D88\u606F\uFF1B\u672C\u9875\u6240\u6709\u4FEE\u6539\u70B9\u51FB\u5E95\u90E8\u300C\u4FDD\u5B58\u66F4\u6539\u300D\u751F\u6548\u3002",
+          children: [
+            status?.pollerError ? /* @__PURE__ */ u3(Alert, { children: [
+              "\u8F6E\u8BE2\u5F02\u5E38\uFF1A",
+              status.pollerError
+            ] }) : null,
+            /* @__PURE__ */ u3(
+              Switch,
+              {
+                checked: draft.personalSelfAtEnabled,
+                onChange: (personalSelfAtEnabled) => onDraftChange({ personalSelfAtEnabled }),
+                label: "\u542F\u7528\u4E2A\u4EBA\u81EA @ \u8F6E\u8BE2",
+                hint: "\u4E0E\u98DE\u4E66\u5E94\u7528\u8FDE\u63A5\u76F8\u4E92\u72EC\u7ACB\uFF0C\u8BF7\u5148\u5728\u300C\u8FDE\u63A5\u300D\u9875\u9009\u597D\u9ED8\u8BA4\u4E3B Bot\u3002"
+              }
+            ),
+            /* @__PURE__ */ u3("div", { class: "divider" }),
+            /* @__PURE__ */ u3(
+              Field,
+              {
+                label: "Owner open_id",
+                htmlFor: "personal-owner",
+                hint: "\u540C\u65F6\u7528\u4E8E\u9A8C\u8BC1 /meet\u3001/chats\u3001/use \u4E2A\u4EBA\u9690\u79C1\u547D\u4EE4\u6743\u9650\uFF08\u5173\u95ED\u8F6E\u8BE2\u65F6\u4E5F\u53EF\u72EC\u7ACB\u586B\u5199\uFF09\u3002",
+                children: /* @__PURE__ */ u3(
+                  "input",
+                  {
+                    id: "personal-owner",
+                    class: "input mono",
+                    "aria-label": "Owner open_id",
+                    value: draft.ownerOpenId,
+                    placeholder: "ou_owner_example",
+                    onInput: (e3) => onDraftChange({ ownerOpenId: e3.currentTarget.value })
+                  }
+                )
+              }
+            ),
+            /* @__PURE__ */ u3(
+              Field,
+              {
+                label: "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09",
+                htmlFor: "personal-interval",
+                hint: "\u652F\u6301 5\u2013120 \u79D2\uFF0C\u7A7A\u95F2\u65F6\u81EA\u52A8\u9000\u907F\u964D\u4F4E\u9891\u7387\u3002",
+                children: [
+                  /* @__PURE__ */ u3(
+                    "input",
+                    {
+                      id: "personal-interval",
+                      class: "input personal-interval-input",
+                      type: "number",
+                      min: "5",
+                      max: "120",
+                      value: Number.isNaN(draft.personalPollIntervalSec) ? "" : draft.personalPollIntervalSec,
+                      "aria-invalid": !validInterval,
+                      onInput: (e3) => onDraftChange({ personalPollIntervalSec: e3.currentTarget.valueAsNumber })
+                    }
+                  ),
+                  !validInterval ? /* @__PURE__ */ u3(Alert, { children: "\u8F6E\u8BE2\u95F4\u9694\u8BF7\u586B\u5199 5\u2013120 \u4E4B\u95F4\u7684\u6574\u6570\u3002" }) : null
+                ]
+              }
+            )
+          ]
+        }
+      ),
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u4F1A\u8BDD\u767D\u540D\u5355",
+          description: "\u6309 chat_id \u9010\u6761\u914D\u7F6E\u76D1\u542C\u8303\u56F4\u4E0E\u56DE\u590D\u8EAB\u4EFD\u3002",
+          actions: /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-sm", onClick: addRule, children: "\u6DFB\u52A0\u4F1A\u8BDD" }),
+          children: !rules.length ? /* @__PURE__ */ u3(
+            EmptyState,
+            {
+              title: "\u5C1A\u672A\u76D1\u542C\u4EFB\u4F55\u4F1A\u8BDD",
+              hint: "\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u6DFB\u52A0\u4F1A\u8BDD\u300D\uFF0C\u6309 chat_id \u9010\u6761\u914D\u7F6E\u89E6\u53D1\u4E0E\u56DE\u590D\u65B9\u5F0F\u3002"
+            }
+          ) : /* @__PURE__ */ u3("div", { class: "stack-sm", children: rules.map((rule, i3) => {
+            const isOpen = expandedSet.has(i3);
+            const typeLabel = rule.chatType === "p2p" ? "\u79C1\u804A" : "\u7FA4\u804A";
+            const followLabel = FOLLOWUP_LABEL[rule.followUp ?? "owner"];
+            return /* @__PURE__ */ u3("div", { class: "personal-rule", children: [
+              /* @__PURE__ */ u3("div", { class: "personal-rule-head", children: [
+                /* @__PURE__ */ u3(
+                  "button",
+                  {
+                    type: "button",
+                    class: "personal-rule-toggle",
+                    "aria-expanded": isOpen,
+                    onClick: () => toggleRule(i3),
+                    children: [
+                      /* @__PURE__ */ u3("span", { class: `personal-rule-caret ${isOpen ? "is-open" : ""}`, children: "\u25B8" }),
+                      /* @__PURE__ */ u3("span", { class: "personal-rule-summary", children: [
+                        /* @__PURE__ */ u3("span", { class: "personal-rule-title", children: rule.chatId.trim() || `\u4F1A\u8BDD ${i3 + 1}\uFF08\u672A\u586B\u5199\uFF09` }),
+                        /* @__PURE__ */ u3("span", { class: "personal-rule-meta", children: [
+                          typeLabel,
+                          " \xB7 ",
+                          REPLY_AS_LABEL[rule.replyAs],
+                          " \xB7 ",
+                          followLabel
+                        ] })
+                      ] })
+                    ]
+                  }
+                ),
+                /* @__PURE__ */ u3(
+                  "button",
+                  {
+                    class: "btn btn-sm personal-rule-remove",
+                    type: "button",
+                    onClick: () => removeRule(i3),
+                    children: "\u79FB\u9664"
+                  }
+                )
+              ] }),
+              isOpen ? /* @__PURE__ */ u3("div", { class: "personal-rule-body", children: [
+                /* @__PURE__ */ u3(Field, { label: "\u4F1A\u8BDD chat_id", htmlFor: `personal-chat-${i3}`, children: /* @__PURE__ */ u3(
+                  "input",
+                  {
+                    id: `personal-chat-${i3}`,
+                    class: "input mono",
+                    "aria-label": "chat_id",
+                    value: rule.chatId,
+                    placeholder: "oc_group_example",
+                    onInput: (e3) => update(i3, { chatId: e3.currentTarget.value })
+                  }
+                ) }),
+                /* @__PURE__ */ u3("div", { class: "personal-options", children: [
+                  /* @__PURE__ */ u3(Field, { label: "\u4F1A\u8BDD\u7C7B\u578B", htmlFor: `personal-type-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+                    /* @__PURE__ */ u3(
+                      "select",
+                      {
+                        id: `personal-type-${i3}`,
+                        class: "select",
+                        "aria-label": "\u4F1A\u8BDD\u7C7B\u578B",
+                        value: rule.chatType,
+                        onChange: (e3) => update(i3, {
+                          chatType: e3.currentTarget.value
+                        }),
+                        children: [
+                          /* @__PURE__ */ u3("option", { value: "group", children: "\u7FA4\u804A" }),
+                          /* @__PURE__ */ u3("option", { value: "p2p", children: "\u79C1\u804A" })
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ u3(Chevron, {})
+                  ] }) }),
+                  /* @__PURE__ */ u3(Field, { label: "\u56DE\u590D\u8EAB\u4EFD", htmlFor: `personal-reply-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+                    /* @__PURE__ */ u3(
+                      "select",
+                      {
+                        id: `personal-reply-${i3}`,
+                        class: "select",
+                        "aria-label": "\u56DE\u590D\u8EAB\u4EFD",
+                        value: rule.replyAs,
+                        onChange: (e3) => update(i3, {
+                          replyAs: e3.currentTarget.value
+                        }),
+                        children: [
+                          /* @__PURE__ */ u3("option", { value: "bot", children: "Bot \u8BDD\u9898" }),
+                          /* @__PURE__ */ u3("option", { value: "owner-dm", children: "\u4EC5\u79C1\u804A\u6211" }),
+                          /* @__PURE__ */ u3("option", { value: "user", children: "\u672C\u4EBA\u8BDD\u9898" })
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ u3(Chevron, {})
+                  ] }) }),
+                  /* @__PURE__ */ u3(Field, { label: "\u8BDD\u9898\u7EED\u804A", htmlFor: `personal-followup-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
+                    /* @__PURE__ */ u3(
+                      "select",
+                      {
+                        id: `personal-followup-${i3}`,
+                        class: "select",
+                        "aria-label": "\u8BDD\u9898\u7EED\u804A",
+                        value: rule.followUp ?? "owner",
+                        onChange: (e3) => update(i3, {
+                          followUp: e3.currentTarget.value
+                        }),
+                        children: [
+                          /* @__PURE__ */ u3("option", { value: "owner", children: "\u8BDD\u9898\u5185\u81EA\u52A8\u7EED\u804A" }),
+                          /* @__PURE__ */ u3("option", { value: "explicit", children: "\u6BCF\u6B21\u9700 @" })
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ u3(Chevron, {})
+                  ] }) })
+                ] }),
+                /* @__PURE__ */ u3("p", { class: "field-hint", children: REPLY_AS_HINT[rule.replyAs] }),
+                rule.chatType === "p2p" ? /* @__PURE__ */ u3(
+                  Field,
+                  {
+                    label: "\u79C1\u804A\u524D\u7F00\uFF08\u53EF\u9009\uFF09",
+                    htmlFor: `personal-prefix-${i3}`,
+                    hint: "\u672B\u5C3E\u7A7A\u683C\u4F1A\u4FDD\u7559\uFF0C\u7528\u4E8E\u533A\u5206\u666E\u901A\u81EA\u804A\u4E0E\u89E6\u53D1\u6307\u4EE4\u3002",
+                    children: /* @__PURE__ */ u3(
+                      "input",
+                      {
+                        id: `personal-prefix-${i3}`,
+                        class: "input",
+                        "aria-label": "\u79C1\u804A\u524D\u7F00",
+                        placeholder: "/orca ",
+                        value: rule.p2pPrefix ?? "",
+                        onInput: (e3) => update(i3, { p2pPrefix: e3.currentTarget.value })
+                      }
+                    )
+                  }
+                ) : null
+              ] }) : null
+            ] }, i3);
+          }) })
+        }
+      )
+    ] });
+  }
+
+  // src/panel/settings.tsx
   var POLLER_LABEL = {
     running: "\u8FD0\u884C\u4E2D",
     error: "\u5F02\u5E38",
     off: "\u5DF2\u5173\u95ED"
   };
-  var POLLER_TONE = {
-    running: "success",
-    error: "danger",
-    off: "neutral"
-  };
   function Settings(props) {
     const { config, status, draft, textDirty, busy } = props;
+    const [showDetails, setShowDetails] = d2(false);
     const state = status?.state ?? "disconnected";
     const pollerState = status?.pollerState ?? "off";
     const showPoller = config.personalSelfAtEnabled || pollerState !== "off";
     const connected = state === "connected" || state === "connecting";
     const missingCredentials = !config.appId.trim() || !config.hasSecret;
-    const dmCount = parseIdLines(draft.dmAllowlist).length;
-    const groupCount = parseIdLines(draft.groupAllowlist).length;
-    const groupSenderCount = parseIdLines(draft.groupSenderAllowlist).length;
+    const savedDmCount = config.dmAllowlist.length;
+    const savedGroupCount = config.groupAllowlist.length;
+    const savedGroupSenderCount = config.groupSenderAllowlist.length;
+    const accessDirty = dirtyTextKeys(draft, config).length > 0;
+    const personalDirty = Object.keys(dirtyPersonalFields(draft, config)).length > 0;
+    const badgeTone = state === "error" || pollerState === "error" ? "is-danger" : state === "connected" ? "is-online" : state === "connecting" ? "is-connecting" : "is-idle";
     return /* @__PURE__ */ u3("div", { class: "stack", children: [
-      /* @__PURE__ */ u3("section", { class: "card hero-card", children: [
-        /* @__PURE__ */ u3("div", { class: "hero-head", children: [
-          /* @__PURE__ */ u3("div", { class: "hero-status-row", children: [
-            /* @__PURE__ */ u3(StatusPill, { tone: CONNECTION_TONE[state], dot: true, children: [
-              "Bot WS \xB7 ",
-              CONNECTION_LABEL[state]
-            ] }),
-            showPoller ? /* @__PURE__ */ u3(StatusPill, { tone: POLLER_TONE[pollerState], dot: true, children: [
-              "User Poller \xB7 ",
-              POLLER_LABEL[pollerState]
-            ] }) : null,
-            textDirty ? /* @__PURE__ */ u3("span", { class: "badge badge-warn", children: "\u672A\u4FDD\u5B58" }) : null
+      /* @__PURE__ */ u3("section", { class: "status-hero", children: [
+        /* @__PURE__ */ u3("div", { class: "status-hero-top", children: [
+          /* @__PURE__ */ u3("div", { class: "status-hero-ident", children: [
+            /* @__PURE__ */ u3("span", { class: `status-avatar ${badgeTone}`, "aria-hidden": "true", children: /* @__PURE__ */ u3(BrandMark, {}) }),
+            /* @__PURE__ */ u3("div", { class: "status-hero-text", children: [
+              /* @__PURE__ */ u3("div", { class: "status-hero-title-row", children: [
+                /* @__PURE__ */ u3("span", { class: "status-hero-title", children: "\u98DE\u4E66\u4E2A\u4EBA\u6865\u63A5" }),
+                textDirty ? /* @__PURE__ */ u3("span", { class: "badge badge-warn", children: "\u672A\u4FDD\u5B58" }) : null
+              ] }),
+              /* @__PURE__ */ u3("div", { class: "status-hero-sub", children: [
+                /* @__PURE__ */ u3("span", { children: [
+                  "\u673A\u5668\u4EBA",
+                  CONNECTION_LABEL[state]
+                ] }),
+                showPoller ? /* @__PURE__ */ u3(S, { children: [
+                  /* @__PURE__ */ u3("span", { class: "meta-sep", children: "\xB7" }),
+                  /* @__PURE__ */ u3("span", { children: [
+                    "\u4E2A\u4EBA\u81EA @ ",
+                    POLLER_LABEL[pollerState]
+                  ] })
+                ] }) : null
+              ] })
+            ] })
           ] }),
           /* @__PURE__ */ u3("div", { class: "hero-actions", children: [
             /* @__PURE__ */ u3(
               "button",
               {
                 type: "button",
-                class: "btn btn-primary",
+                class: `btn btn-sm ${connected ? "btn-soft-neutral" : "btn-primary"}`,
                 disabled: busy || missingCredentials,
                 title: missingCredentials ? "\u5148\u586B\u5199 App ID \u5E76\u4FDD\u5B58 App Secret" : void 0,
                 onClick: props.onConnect,
-                children: connected ? "\u91CD\u65B0\u8FDE\u63A5" : "\u8FDE\u63A5"
+                children: connected ? "\u91CD\u8FDE" : "\u8FDE\u63A5"
               }
             ),
-            /* @__PURE__ */ u3(
+            connected ? /* @__PURE__ */ u3(
               "button",
               {
                 type: "button",
-                class: "btn",
-                disabled: busy || !connected,
+                class: "btn btn-sm btn-soft-neutral",
+                disabled: busy,
                 onClick: props.onDisconnect,
                 children: "\u65AD\u5F00"
               }
-            )
+            ) : null
           ] })
         ] }),
-        /* @__PURE__ */ u3("div", { class: "summary", children: [
-          /* @__PURE__ */ u3("span", { class: "summary-item", children: [
-            /* @__PURE__ */ u3("span", { class: "summary-key", children: "Orca Bot" }),
-            /* @__PURE__ */ u3("span", { class: "summary-value", children: draft.botName || "\u672A\u9009\u62E9" })
+        /* @__PURE__ */ u3("div", { class: "status-meta-bar", children: [
+          /* @__PURE__ */ u3("span", { class: "status-meta-summary", children: [
+            /* @__PURE__ */ u3("span", { children: [
+              "\u4E3B Bot ",
+              /* @__PURE__ */ u3("strong", { children: draft.botName || "\u672A\u9009\u62E9" })
+            ] }),
+            /* @__PURE__ */ u3("span", { class: "meta-sep", children: "\xB7" }),
+            /* @__PURE__ */ u3("span", { children: [
+              "\u79C1\u804A ",
+              savedDmCount,
+              " \u4EBA"
+            ] }),
+            /* @__PURE__ */ u3("span", { class: "meta-sep", children: "\xB7" }),
+            /* @__PURE__ */ u3("span", { children: config.groupsEnabled ? `\u7FA4\u804A ${savedGroupCount} \u7FA4` : "\u7FA4\u804A\u5DF2\u5173\u95ED" })
           ] }),
+          /* @__PURE__ */ u3(
+            "button",
+            {
+              type: "button",
+              class: "link-btn",
+              "aria-expanded": showDetails,
+              onClick: () => setShowDetails((v3) => !v3),
+              children: showDetails ? "\u6536\u8D77" : "\u8BE6\u60C5"
+            }
+          )
+        ] }),
+        showDetails ? /* @__PURE__ */ u3("div", { class: "summary", children: [
           /* @__PURE__ */ u3("span", { class: "summary-item", children: [
             /* @__PURE__ */ u3("span", { class: "summary-key", children: "\u5E94\u7528 ID" }),
             /* @__PURE__ */ u3("span", { class: "summary-value mono", children: config.appId || draft.appId || "\u672A\u914D\u7F6E" })
@@ -1044,18 +1985,16 @@ ${value}` : value;
             /* @__PURE__ */ u3("span", { class: "summary-value", children: DOMAIN_LABEL[config.domain] })
           ] }),
           /* @__PURE__ */ u3("span", { class: "summary-item", children: [
-            /* @__PURE__ */ u3("span", { class: "summary-key", children: "\u8BBF\u95EE\u7B56\u7565" }),
+            /* @__PURE__ */ u3("span", { class: "summary-key", children: "\u7FA4\u53D1\u9001\u8005\u767D\u540D\u5355" }),
             /* @__PURE__ */ u3("span", { class: "summary-value", children: [
-              "DM ",
-              dmCount,
-              " \u4E2A \xB7 ",
-              draft.groupsEnabled ? `\u7FA4\u804A ${groupCount} \u4E2A \xB7 \u7FA4\u53D1\u9001\u8005 ${groupSenderCount} \u4E2A` : "\u7FA4\u804A\u5173\u95ED"
+              savedGroupSenderCount,
+              " \u4EBA"
             ] })
           ] })
-        ] }),
+        ] }) : null,
         missingCredentials ? /* @__PURE__ */ u3("p", { class: "field-hint", children: [
           config.appId.trim() ? "App Secret \u672A\u4FDD\u5B58\u3002" : "App ID \u672A\u4FDD\u5B58\u3002",
-          "Bot \u529F\u80FD\u9700\u8865\u5168\u51ED\u636E\uFF0C\u672C\u4EBA\u8BDD\u9898\u53EF\u5355\u72EC\u8FD0\u884C\u3002"
+          "Bot \u529F\u80FD\u9700\u8865\u5168\u51ED\u636E\uFF1B\u4E2A\u4EBA\u81EA @ \u53EF\u72EC\u7ACB\u8FD0\u884C\u3002"
         ] }) : null,
         status?.error ? /* @__PURE__ */ u3(Alert, { children: [
           "\u6700\u8FD1\u9519\u8BEF\uFF1A",
@@ -1064,576 +2003,65 @@ ${value}` : value;
         props.error ? /* @__PURE__ */ u3(Alert, { children: props.error }) : null
       ] }),
       /* @__PURE__ */ u3("nav", { class: "tabs", role: "tablist", "aria-label": "\u8BBE\u7F6E", children: [
-        ["connect", "\u8FDE\u63A5"],
-        ["access", "\u8BBF\u95EE\u63A7\u5236"],
-        ["personal", "\u4E2A\u4EBA\u81EA @"],
-        ["app", "\u5E94\u7528"]
-      ].map(([id, label]) => /* @__PURE__ */ u3(
+        ["connect", "\u8FDE\u63A5", false],
+        ["access", "\u8BBF\u95EE\u63A7\u5236", accessDirty],
+        ["personal", "\u4E2A\u4EBA\u81EA @", personalDirty],
+        ["app", "\u5E94\u7528", false]
+      ].map(([id, label, isDirty]) => /* @__PURE__ */ u3(
         "button",
         {
           type: "button",
           role: "tab",
           "aria-selected": props.tab === id,
+          "aria-label": isDirty ? `${label}\uFF08\u672A\u4FDD\u5B58\uFF09` : void 0,
           class: `tab ${props.tab === id ? "is-active" : ""}`,
           onClick: () => props.onTab(id),
-          children: label
+          children: [
+            label,
+            isDirty ? /* @__PURE__ */ u3("span", { class: "tab-dot", "aria-hidden": "true" }) : null
+          ]
         },
         id
       )) }),
-      props.tab === "connect" ? /* @__PURE__ */ u3(ConnectionTab, { ...props }) : null,
-      props.tab === "access" ? /* @__PURE__ */ u3(AccessTab, { ...props }) : null,
-      props.tab === "personal" ? /* @__PURE__ */ u3(PersonalTab, { ...props }) : null,
-      props.tab === "app" ? /* @__PURE__ */ u3(AppTab, { ...props }) : null,
-      /* @__PURE__ */ u3("p", { class: "footnote", children: "\u652F\u6301\u6587\u672C\u3001\u5F15\u7528\u56DE\u590D\u4E0E\u5408\u5E76\u8F6C\u53D1\uFF1B\u56FE\u7247/\u6587\u4EF6\u53EA\u663E\u793A\u5360\u4F4D\u8BF4\u660E\uFF0C\u4E0D\u4E0B\u8F7D\u5185\u5BB9\u3002\u957F\u56DE\u590D\u6309 4000 \u5B57\u7B26\u5206\u6BB5\uFF1B\u5378\u8F7D\u63D2\u4EF6\u4F1A\u5220\u9664\u4FDD\u5B58\u7684\u5BC6\u94A5\u4E0E\u6620\u5C04\u3002" })
-    ] });
-  }
-  function ConnectionTab({
-    draft,
-    onDraftChange,
-    onAutoSave,
-    bots,
-    botsError,
-    botsLoading,
-    busy,
-    onRefreshBots
-  }) {
-    const options = botOptions(bots, draft.botName);
-    return /* @__PURE__ */ u3(S, { children: [
-      /* @__PURE__ */ u3(
-        Card,
+      props.tab === "connect" ? /* @__PURE__ */ u3(
+        ConnectionTab,
         {
-          title: "Orca Bot",
-          description: "\u6BCF\u6761 Feishu \u6D88\u606F\u4F1A\u4F5C\u4E3A handoff \u53D1\u5230\u8FD9\u4E2A Bot \u7684\u4E00\u4E2A\u804A\u5929\uFF0C\u5E76\u8BFB\u53D6\u8BE5\u804A\u5929\u7684\u5B8C\u6574\u56DE\u590D\u3002",
-          actions: /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-sm", disabled: busy || botsLoading, onClick: onRefreshBots, children: botsLoading ? "\u5237\u65B0\u4E2D\u2026" : "\u5237\u65B0 Bot \u5217\u8868" }),
-          children: [
-            /* @__PURE__ */ u3(Field, { label: "\u76EE\u6807 Bot", htmlFor: "target-bot", hint: botsError ? `\u8BFB\u53D6\u5931\u8D25\uFF1A${botsError}` : "\u5217\u8868\u4E2D\u5E26\u300C\uFF08\u5DF2\u6682\u505C\uFF09\u300D\u7684 Bot \u4ECD\u53EF\u4FDD\u5B58\uFF0C\u4F46\u6682\u505C\u65F6\u4E0D\u4F1A\u56DE\u590D\u3002", children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
-              /* @__PURE__ */ u3(
-                "select",
-                {
-                  class: "select",
-                  id: "target-bot",
-                  value: draft.botName,
-                  disabled: busy,
-                  onChange: (event) => onAutoSave({ botName: event.currentTarget.value }),
-                  children: [
-                    draft.botName === "" ? /* @__PURE__ */ u3("option", { value: "", disabled: true, children: "\u9009\u62E9\u4E00\u4E2A Orca Bot" }) : null,
-                    options.map((option) => /* @__PURE__ */ u3("option", { value: option.value, children: option.label }, option.value))
-                  ]
-                }
-              ),
-              /* @__PURE__ */ u3(Chevron, {})
-            ] }) }),
-            botsError ? /* @__PURE__ */ u3(Alert, { tone: "warning", children: botsError }) : null
-          ]
+          draft,
+          bots: props.bots,
+          botsError: props.botsError,
+          botsLoading: props.botsLoading,
+          busy,
+          onDraftChange: props.onDraftChange,
+          onAutoSave: props.onAutoSave,
+          onToggleMeetingExcluded: props.onToggleMeetingExcluded,
+          onRefreshBots: props.onRefreshBots
         }
-      ),
-      /* @__PURE__ */ u3(
-        Card,
+      ) : null,
+      props.tab === "access" ? /* @__PURE__ */ u3(
+        AccessTab,
         {
-          title: "\u56DE\u590D\u7B49\u5F85",
-          description: "\u6BCF\u6761\u6D88\u606F\u6700\u591A\u7B49\u5F85\u591A\u4E45\u3002\u8D85\u65F6\u540E\u63D0\u793A\u5E76\u5904\u7406\u4E0B\u4E00\u6761\u6392\u961F\u6D88\u606F\uFF0C\u4E0D\u4F1A\u53D6\u6D88 Orca \u91CC\u6B63\u5728\u8DD1\u7684\u56DE\u5408\u3002",
-          actions: /* @__PURE__ */ u3("span", { class: "value-chip", children: [
-            draft.replyTimeoutMinutes,
-            " \u5206\u949F"
-          ] }),
-          children: [
-            /* @__PURE__ */ u3(
-              "input",
-              {
-                class: "range",
-                type: "range",
-                min: REPLY_TIMEOUT_MINUTES.min,
-                max: REPLY_TIMEOUT_MINUTES.max,
-                step: 1,
-                value: draft.replyTimeoutMinutes,
-                "aria-label": "\u6700\u957F\u7B49\u5F85\u5206\u949F\u6570",
-                onInput: (event) => onDraftChange({ replyTimeoutMinutes: Number(event.currentTarget.value) }),
-                onChange: (event) => onAutoSave({ replyTimeoutMinutes: Number(event.currentTarget.value) })
-              }
-            ),
-            /* @__PURE__ */ u3("div", { class: "range-scale", children: [
-              /* @__PURE__ */ u3("span", { children: [
-                REPLY_TIMEOUT_MINUTES.min,
-                " \u5206\u949F"
-              ] }),
-              /* @__PURE__ */ u3("span", { children: [
-                REPLY_TIMEOUT_MINUTES.max,
-                " \u5206\u949F"
-              ] })
-            ] }),
-            /* @__PURE__ */ u3("p", { class: "field-hint", children: [
-              "\u9ED8\u8BA4 ",
-              REPLY_TIMEOUT_MINUTES.default,
-              " \u5206\u949F\u3002\u8C03\u5927\u540E\uFF0C\u8BE5\u98DE\u4E66\u4F1A\u8BDD\u7684\u6392\u961F\u6D88\u606F\u4F1A\u7B49\u66F4\u4E45\u3002"
-            ] })
-          ]
+          config,
+          status,
+          draft,
+          busy,
+          onDraftChange: props.onDraftChange,
+          onAutoSave: props.onAutoSave,
+          onAllowRefused: props.onAllowRefused
         }
-      ),
-      /* @__PURE__ */ u3(
-        Card,
+      ) : null,
+      props.tab === "personal" ? /* @__PURE__ */ u3(PersonalTab, { draft, status, onDraftChange: props.onDraftChange }) : null,
+      props.tab === "app" ? /* @__PURE__ */ u3(
+        ApplicationTab,
         {
-          title: "\u591A Bot \u8DEF\u7531",
-          description: "\u9ED8\u8BA4\u6240\u6709\u6D88\u606F\u90FD\u53D1\u7ED9\u4E0A\u9762\u7684\u4E3B Bot\u3002\u52FE\u9009\u540E\uFF0C\u5728\u6D88\u606F\u5F00\u5934\u5199 /BotName \u5373\u53EF\u628A\u8FD9\u4E00\u6761\u8F6C\u7ED9\u8BE5 Bot\uFF1B\u6BCF\u4E2A\uFF08\u98DE\u4E66\u4F1A\u8BDD, Bot\uFF09\u7EF4\u62A4\u81EA\u5DF1\u7684 Orca \u804A\u5929\u3002\u672A\u52FE\u9009\u7684 Bot \u4E0D\u80FD\u88AB\u98DE\u4E66\u9A71\u52A8\u3002",
-          actions: /* @__PURE__ */ u3("span", { class: "value-chip", children: [
-            draft.routableBots.length,
-            " \u4E2A\u53EF\u8DEF\u7531"
-          ] }),
-          children: [
-            bots.length === 0 ? /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u5148\u5237\u65B0 Bot \u5217\u8868\u3002\u5217\u8868\u4E3A\u7A7A\u65F6\u65E0\u6CD5\u52FE\u9009\uFF1B\u5DF2\u4FDD\u5B58\u7684\u8DEF\u7531\u540D\u5355\u4F1A\u4FDD\u7559\u3002" }) : /* @__PURE__ */ u3("div", { class: "check-list", children: bots.map((bot) => {
-              const checked = draft.routableBots.some(
-                (name) => name.toLowerCase() === bot.name.toLowerCase()
-              );
-              return /* @__PURE__ */ u3("label", { class: "check-row", children: [
-                /* @__PURE__ */ u3(
-                  "input",
-                  {
-                    type: "checkbox",
-                    checked,
-                    disabled: busy || !checked && draft.routableBots.length >= MAX_ROUTABLE_BOTS,
-                    onChange: (event) => {
-                      const next = event.currentTarget.checked ? [...draft.routableBots, bot.name] : draft.routableBots.filter(
-                        (name) => name.toLowerCase() !== bot.name.toLowerCase()
-                      );
-                      const unique = next.filter(
-                        (name, index) => next.findIndex(
-                          (other) => other.toLowerCase() === name.toLowerCase()
-                        ) === index
-                      );
-                      onAutoSave({ routableBots: unique });
-                    }
-                  }
-                ),
-                /* @__PURE__ */ u3("span", { class: "check-label", children: bot.name }),
-                /* @__PURE__ */ u3("span", { class: "field-hint", children: bot.agent || "Orca Bot" })
-              ] }, bot.id || bot.name);
-            }) }),
-            draft.routableBots.length >= MAX_ROUTABLE_BOTS && /* @__PURE__ */ u3("p", { class: "field-hint", children: [
-              "\u6700\u591A\u52FE\u9009 ",
-              MAX_ROUTABLE_BOTS,
-              " \u4E2A Bot\uFF0C\u8BF7\u5148\u53D6\u6D88\u4E00\u9879\u518D\u6DFB\u52A0\u3002"
-            ] }),
-            draft.routableBots.length > 0 ? /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u5185\u7F6E\u547D\u4EE4\uFF1A/new \u91CD\u7F6E\u5F53\u524D\u4F1A\u8BDD\u6620\u5C04\uFF0C/status \u67E5\u770B\u7ED1\u5B9A\u72B6\u6001\u3002Bot \u540D\u79F0\u6309\u5927\u5C0F\u5199\u4E0D\u654F\u611F\u7CBE\u786E\u5339\u914D\u3002" }) : null
-          ]
+          config,
+          draft,
+          authMethod: props.authMethod,
+          onReauthorize: props.onReauthorize,
+          onManualSetup: props.onManualSetup,
+          onClearSecret: props.onClearSecret
         }
-      ),
-      /* @__PURE__ */ u3(Card, { title: "\u5904\u7406\u72B6\u6001\u8868\u60C5", description: "\u6536\u5230\u6D88\u606F\u5E76\u5F00\u59CB\u5904\u7406\u65F6\uFF0C\u5728\u539F\u6D88\u606F\u4E0A\u52A0\u4E00\u4E2A\u8868\u60C5\uFF1B\u5B8C\u6210\u3001\u5931\u8D25\u6216\u8D85\u65F6\u540E\u79FB\u9664\u3002", children: /* @__PURE__ */ u3(
-        Switch,
-        {
-          checked: draft.onItReaction,
-          onChange: (checked) => onAutoSave({ onItReaction: checked }),
-          label: "\u5904\u7406\u65F6\u6DFB\u52A0 OnIt \u8868\u60C5",
-          hint: "\u9ED8\u8BA4\u5F00\u542F\u3002\u79DF\u6237\u4E0D\u652F\u6301 OnIt \u65F6\u4F9D\u6B21\u5C1D\u8BD5 EYES\u3001THUMBSUP\uFF1B\u5168\u90E8\u5931\u8D25\u53EA\u8BB0\u65E5\u5FD7\uFF0C\u4E0D\u5F71\u54CD\u56DE\u590D\u3002\u7FA4\u804A\u8BBE\u4E3A\u300C\u79C1\u804A\u89E6\u53D1\u8005\u300D\u65F6\u4E0D\u52A0\u8868\u60C5\uFF0C\u907F\u514D\u5728\u7FA4\u91CC\u66B4\u9732\u5904\u7406\u72B6\u6001\u3002"
-        }
-      ) }),
-      /* @__PURE__ */ u3(Card, { title: "\u5904\u7406\u8FC7\u7A0B", description: "\u9ED8\u8BA4\u5173\u95ED\u3002\u5F00\u542F\u540E\uFF0CBot \u5904\u7406\u65F6\u5728\u98DE\u4E66\u91CC\u53D1\u4E00\u5F20\u4F1A\u539F\u5730\u66F4\u65B0\u7684\u5361\u7247\u3002", children: /* @__PURE__ */ u3(
-        Switch,
-        {
-          checked: draft.showProgress,
-          onChange: (checked) => onAutoSave({ showProgress: checked }),
-          label: "\u540C\u6B65\u5904\u7406\u8FC7\u7A0B\uFF08\u8FDB\u5EA6\u5361\u7247\uFF09",
-          hint: "\u7FA4\u804A\u53EA\u53D1\u57FA\u7840\u5361\uFF08\u72B6\u6001\u3001\u5DE5\u5177\u540D\u4E0E\u8017\u65F6\uFF09\uFF1B\u601D\u8003\u6458\u8981\u3001\u547D\u4EE4\u53C2\u6570\u4E0E\u8F93\u51FA\u53EA\u79C1\u804A\u53D1\u7ED9 DM \u767D\u540D\u5355\u91CC\u7684\u53D1\u9001\u8005\uFF0C\u5E76\u5728\u6E32\u67D3\u524D\u8131\u654F\u3002\u8BFB\u4E0D\u5230 Orca \u804A\u5929\u65E5\u5FD7\u65F6\u9000\u56DE\u5DE5\u5177\u540D\u4E0E\u72B6\u6001\u3002"
-        }
-      ) })
-    ] });
-  }
-  function AccessTab(props) {
-    const { config, draft, onDraftChange, onAutoSave, status, onAllowRefused, busy } = props;
-    const [savingRefusedId, setSavingRefusedId] = d2(null);
-    const refused = status?.lastRefused ?? null;
-    const refusedList = refused?.kind === "dm" ? config.dmAllowlist : refused?.kind === "group-sender" ? config.groupSenderAllowlist : config.groupAllowlist;
-    const refusedPresent = refused ? refusedList.includes(refused.id) : false;
-    const refusedSaving = refused !== null && savingRefusedId === refused.id;
-    const refusedBadge = refused?.kind === "dm" ? "badge-accent" : refused?.kind === "group-sender" ? "badge-warn" : "badge-neutral";
-    const refusedKind = refused?.kind === "dm" ? "\u53D1\u9001\u8005 open_id" : refused?.kind === "group-sender" ? "\u7FA4\u53D1\u9001\u8005 open_id" : "\u7FA4 chat_id";
-    const refusedTitle = refused?.kind === "dm" ? "DM" : refused?.kind === "group-sender" ? "\u7FA4\u53D1\u9001\u8005" : "\u7FA4\u804A";
-    const refusedAddLabel = refused?.kind === "dm" ? "\u7ACB\u5373\u52A0\u5165 DM \u540D\u5355" : refused?.kind === "group-sender" ? "\u7ACB\u5373\u52A0\u5165\u7FA4\u53D1\u9001\u8005\u540D\u5355" : "\u7ACB\u5373\u52A0\u5165\u7FA4\u5217\u8868";
-    return /* @__PURE__ */ u3(S, { children: [
-      /* @__PURE__ */ u3(
-        Card,
-        {
-          title: "\u6765\u6E90",
-          description: "\u9ED8\u8BA4\u62D2\u7EDD\u3002DM \u4EC5\u9650\u767D\u540D\u5355 open_id\uFF1B\u7FA4\u804A\u5FC5\u987B\u540C\u65F6\u547D\u4E2D\u7FA4 chat_id \u767D\u540D\u5355\u548C\u7FA4\u5185\u53D1\u9001\u8005 open_id \u767D\u540D\u5355\uFF0C\u5355\u9760\u7FA4\u767D\u540D\u5355\u4E0D\u4F1A\u6388\u6743\u6574\u7FA4\u3002",
-          children: [
-            /* @__PURE__ */ u3(
-              Field,
-              {
-                label: "DM \u5141\u8BB8\u7684 open_id",
-                htmlFor: "dm-allowlist",
-                hint: "\u6BCF\u884C\u4E00\u4E2A\uFF1B\u652F\u6301 # \u6CE8\u91CA\u3002\u626B\u7801\u6388\u6743\u4F1A\u81EA\u52A8\u52A0\u5165\u626B\u7801\u4EBA\u7684 open_id\u3002",
-                children: /* @__PURE__ */ u3(
-                  "textarea",
-                  {
-                    class: "textarea",
-                    rows: 4,
-                    id: "dm-allowlist",
-                    value: draft.dmAllowlist,
-                    placeholder: "ou_owner_example",
-                    onInput: (event) => onDraftChange({ dmAllowlist: event.currentTarget.value })
-                  }
-                )
-              }
-            ),
-            /* @__PURE__ */ u3("div", { class: "divider" }),
-            /* @__PURE__ */ u3(
-              Switch,
-              {
-                checked: draft.groupsEnabled,
-                onChange: (checked) => onAutoSave({ groupsEnabled: checked }),
-                label: "\u5141\u8BB8\u7FA4\u804A",
-                hint: "\u5173\u95ED\u540E\u7FA4\u6D88\u606F\u4E00\u5F8B\u62D2\u7EDD\uFF1B\u5F00\u542F\u540E\u4ECD\u8981\u6C42 chat_id \u5728\u767D\u540D\u5355\u5185\u4E14\u6D88\u606F\u76F4\u63A5 @\u673A\u5668\u4EBA\u3002"
-              }
-            ),
-            /* @__PURE__ */ u3(Field, { label: "\u7FA4 chat_id \u767D\u540D\u5355", htmlFor: "group-allowlist", hint: "\u6BCF\u884C\u4E00\u4E2A\uFF1B\u5173\u95ED\u7FA4\u804A\u65F6\u4E0D\u53EF\u7F16\u8F91\u3002", children: /* @__PURE__ */ u3(
-              "textarea",
-              {
-                class: "textarea",
-                rows: 4,
-                id: "group-allowlist",
-                value: draft.groupAllowlist,
-                placeholder: "oc_group_example",
-                disabled: !draft.groupsEnabled,
-                onInput: (event) => onDraftChange({ groupAllowlist: event.currentTarget.value })
-              }
-            ) }),
-            /* @__PURE__ */ u3(
-              Field,
-              {
-                label: "\u7FA4\u5185\u53D1\u9001\u8005 open_id \u767D\u540D\u5355\uFF08\u5FC5\u586B\uFF09",
-                htmlFor: "group-senders",
-                hint: "\u4E25\u683C\u6A21\u5F0F\uFF1A\u7559\u7A7A\u8868\u793A\u7FA4\u5185\u6CA1\u6709\u4EBA\u53EF\u4EE5\u9A71\u52A8 Bot\u3002\u53EA\u6709\u8FD9\u91CC\u7684 open_id \u80FD\u5728\u5DF2\u5141\u8BB8\u7684\u7FA4\u91CC @ \u673A\u5668\u4EBA\u3002\u626B\u7801\u6388\u6743\u4F1A\u81EA\u52A8\u52A0\u5165\u626B\u7801\u4EBA\u7684 open_id\u3002",
-                children: /* @__PURE__ */ u3(
-                  "textarea",
-                  {
-                    class: "textarea",
-                    rows: 4,
-                    id: "group-senders",
-                    value: draft.groupSenderAllowlist,
-                    placeholder: "ou_owner_example",
-                    disabled: !draft.groupsEnabled,
-                    onInput: (event) => onDraftChange({ groupSenderAllowlist: event.currentTarget.value })
-                  }
-                )
-              }
-            ),
-            /* @__PURE__ */ u3(
-              Field,
-              {
-                label: "\u7FA4\u89E6\u53D1\u540E\u7684\u56DE\u590D\u4F4D\u7F6E",
-                htmlFor: "group-reply",
-                hint: "\u300C\u79C1\u804A\u89E6\u53D1\u8005\u300D\u4E0B\uFF0C\u7FA4\u5185\u4E0D\u52A0\u8868\u60C5\u3001\u4E0D\u53D1\u8FDB\u5EA6\u5361\u3001\u4E0D\u56DE\u590D\uFF1B\u5904\u7406\u8FC7\u7A0B\u3001\u7ED3\u679C\u3001\u5931\u8D25\u548C\u8D85\u65F6\u90FD\u79C1\u804A\u53D1\u7ED9\u89E6\u53D1\u8005\uFF0C\u5E76\u9644\u4E00\u952E\u56DE\u5230\u539F\u7FA4\u7684 AppLink\u3002",
-                children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
-                  /* @__PURE__ */ u3(
-                    "select",
-                    {
-                      class: "select",
-                      id: "group-reply",
-                      value: draft.groupReplyMode,
-                      disabled: !draft.groupsEnabled || busy,
-                      onChange: (event) => onAutoSave({
-                        groupReplyMode: event.currentTarget.value
-                      }),
-                      children: [
-                        /* @__PURE__ */ u3("option", { value: "in-place", children: "\u7FA4\u5185\u56DE\u590D (in-place)" }),
-                        /* @__PURE__ */ u3("option", { value: "thread", children: "\u8BDD\u9898\u56DE\u590D (thread)" }),
-                        /* @__PURE__ */ u3("option", { value: "owner-dm", children: "\u4EC5\u79C1\u804A\u53D1\u9001\u8005 (owner-dm)" })
-                      ]
-                    }
-                  ),
-                  /* @__PURE__ */ u3(Chevron, {})
-                ] })
-              }
-            ),
-            /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u7FA4\u804A\u81F3\u5C11\u9700\u8981\u4E24\u5C42\u767D\u540D\u5355\uFF08\u7FA4 chat_id + \u53D1\u9001\u8005 open_id\uFF09\uFF0C\u5E76\u76F4\u63A5 @\u673A\u5668\u4EBA\uFF1B@\u6240\u6709\u4EBA \u4E0D\u7B97\u76F4\u63A5\u63D0\u53CA\u3002\u5EFA\u8BAE\u53EA\u52A0\u5C0F\u8303\u56F4\u53EF\u4FE1\u7FA4\u4E0E\u53EF\u4FE1\u6210\u5458\u3002" })
-          ]
-        }
-      ),
-      /* @__PURE__ */ u3(
-        Card,
-        {
-          title: "\u6700\u8FD1\u88AB\u62D2\u7EDD\u7684\u6765\u6E90",
-          description: "\u9ED8\u8BA4\u62D2\u7EDD\u65F6\u53EA\u8BB0\u5F55 open_id / chat_id\uFF0C\u4E0D\u8BB0\u5F55\u6D88\u606F\u5185\u5BB9\u3002",
-          children: refused ? /* @__PURE__ */ u3("div", { class: "refused", children: [
-            /* @__PURE__ */ u3("div", { class: "refused-head", children: [
-              /* @__PURE__ */ u3("span", { class: `badge ${refusedBadge}`, children: refusedTitle }),
-              /* @__PURE__ */ u3("span", { class: "refused-kind", children: refusedKind }),
-              /* @__PURE__ */ u3("span", { class: "refused-time", children: formatRelativeTime(refused.at) })
-            ] }),
-            /* @__PURE__ */ u3("code", { class: "refused-id", children: refused.id }),
-            /* @__PURE__ */ u3("div", { class: "actions", children: [
-              /* @__PURE__ */ u3(
-                "button",
-                {
-                  type: "button",
-                  class: "btn btn-sm",
-                  disabled: refusedPresent || busy || refusedSaving,
-                  onClick: () => {
-                    if (refusedSaving) return;
-                    setSavingRefusedId(refused.id);
-                    void onAllowRefused(refused).finally(() => setSavingRefusedId(null));
-                  },
-                  children: refusedPresent ? `\u5DF2\u5728\u5217\u8868` : refusedAddLabel
-                }
-              ),
-              /* @__PURE__ */ u3("span", { class: "field-hint", children: refused.kind === "group" && !draft.groupsEnabled ? "\u70B9\u51FB\u7ACB\u5373\u751F\u6548\uFF1B\u8FD8\u9700\u6253\u5F00\u300C\u5141\u8BB8\u7FA4\u804A\u300D\u3002" : refused.kind === "group-sender" && !draft.groupsEnabled ? "\u70B9\u51FB\u7ACB\u5373\u751F\u6548\uFF1B\u8FD8\u9700\u6253\u5F00\u300C\u5141\u8BB8\u7FA4\u804A\u300D\u3002" : "\u70B9\u51FB\u7ACB\u5373\u751F\u6548\u3002" })
-            ] })
-          ] }) : /* @__PURE__ */ u3(
-            EmptyState,
-            {
-              title: "\u6682\u65E0\u88AB\u62D2\u7EDD\u7684\u6765\u6E90",
-              hint: "\u6709\u4EBA\u7ED5\u8FC7\u767D\u540D\u5355\u53D1\u6D88\u606F\u65F6\uFF0C\u8FD9\u91CC\u4F1A\u51FA\u73B0\u5176 open_id \u6216 chat_id\u3002"
-            }
-          )
-        }
-      )
-    ] });
-  }
-  function AppTab(props) {
-    const { config, draft, authMethod } = props;
-    return /* @__PURE__ */ u3(S, { children: [
-      /* @__PURE__ */ u3(Card, { title: "\u5E94\u7528\u4FE1\u606F", children: /* @__PURE__ */ u3("dl", { class: "info-list", children: [
-        /* @__PURE__ */ u3("div", { class: "info-row", children: [
-          /* @__PURE__ */ u3("dt", { children: "\u5E94\u7528 ID" }),
-          /* @__PURE__ */ u3("dd", { class: "mono", children: config.appId || draft.appId || "\u672A\u914D\u7F6E" })
-        ] }),
-        /* @__PURE__ */ u3("div", { class: "info-row", children: [
-          /* @__PURE__ */ u3("dt", { children: "\u5F00\u653E\u5E73\u53F0" }),
-          /* @__PURE__ */ u3("dd", { children: DOMAIN_LABEL[config.domain] })
-        ] }),
-        /* @__PURE__ */ u3("div", { class: "info-row", children: [
-          /* @__PURE__ */ u3("dt", { children: "App Secret" }),
-          /* @__PURE__ */ u3("dd", { children: config.hasSecret ? "\u5DF2\u4FDD\u5B58\u5230\u7CFB\u7EDF\u5BC6\u94A5\u5E93" : "\u672A\u4FDD\u5B58" })
-        ] }),
-        /* @__PURE__ */ u3("div", { class: "info-row", children: [
-          /* @__PURE__ */ u3("dt", { children: "\u63A5\u5165\u65B9\u5F0F" }),
-          /* @__PURE__ */ u3("dd", { children: authMethod })
-        ] })
-      ] }) }),
-      /* @__PURE__ */ u3(
-        Card,
-        {
-          title: "\u91CD\u65B0\u63A5\u5165",
-          description: "\u91CD\u65B0\u6388\u6743\u4F1A\u5207\u56DE\u9996\u6B21\u63A5\u5165\u9875\u9762\u7684\u626B\u7801\u6D41\u7A0B\uFF1B\u624B\u52A8\u586B\u5199\u4F1A\u5207\u5230\u624B\u52A8\u8868\u5355\u3002",
-          children: [
-            /* @__PURE__ */ u3("div", { class: "actions", children: [
-              /* @__PURE__ */ u3("button", { type: "button", class: "btn", onClick: props.onReauthorize, children: "\u91CD\u65B0\u6388\u6743" }),
-              /* @__PURE__ */ u3("button", { type: "button", class: "btn", onClick: props.onManualSetup, children: "\u624B\u52A8\u586B\u5199" }),
-              /* @__PURE__ */ u3(
-                "button",
-                {
-                  type: "button",
-                  class: "btn btn-danger",
-                  disabled: !config.hasSecret,
-                  onClick: props.onClearSecret,
-                  children: "\u6E05\u9664\u5BC6\u94A5"
-                }
-              )
-            ] }),
-            /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u6E05\u9664\u5BC6\u94A5\u4F1A\u4ECE\u7CFB\u7EDF\u5BC6\u94A5\u5E93\u5220\u9664 App Secret\uFF1B\u5DF2\u586B\u5199\u7684\u767D\u540D\u5355\u4E0E Bot \u9009\u62E9\u4FDD\u7559\u3002" })
-          ]
-        }
-      ),
-      /* @__PURE__ */ u3(Card, { title: "\u6743\u9650\u8BF4\u660E", children: [
-        /* @__PURE__ */ u3("p", { class: "body-text", children: [
-          "\u4E00\u952E\u6388\u6743\u4F7F\u7528 ",
-          /* @__PURE__ */ u3("code", { children: "preset: false" }),
-          " \u7684\u6700\u5C0F\u6743\u9650\u6A21\u677F\uFF0C\u53EA\u58F0\u660E\uFF1A",
-          /* @__PURE__ */ u3("code", { children: "im:message" }),
-          "\u3001",
-          /* @__PURE__ */ u3("code", { children: "im:message:send_as_bot" }),
-          "\u3001",
-          /* @__PURE__ */ u3("code", { children: "im:message.p2p_msg:readonly" }),
-          "\u3001",
-          /* @__PURE__ */ u3("code", { children: "im:message.group_at_msg:readonly" }),
-          "\u3001",
-          /* @__PURE__ */ u3("code", { children: "im:message.reactions:write_only" }),
-          "\u3001",
-          /* @__PURE__ */ u3("code", { children: "im:chat:readonly" }),
-          "\u3001",
-          /* @__PURE__ */ u3("code", { children: "im:chat.members:read" }),
-          "\uFF1B\u4E8B\u4EF6 ",
-          /* @__PURE__ */ u3("code", { children: "im.message.receive_v1" }),
-          "\u3002 \u4E0D\u7533\u8BF7 ",
-          /* @__PURE__ */ u3("code", { children: "im:resource" }),
-          "\uFF0C\u4E0D\u4E0B\u8F7D\u56FE\u7247\u6216\u6587\u4EF6\u3002"
-        ] }),
-        /* @__PURE__ */ u3(Alert, { tone: "warning", children: "\u9884\u586B\u7684 addons \u4F9D\u8D56\u5E73\u53F0\u7070\u5EA6\uFF1B\u672A\u5F00\u542F\u65F6\u4F1A\u88AB\u9759\u9ED8\u5FFD\u7565\u3002\u521B\u5EFA\u540E\u8BF7\u5728\u5F00\u653E\u5E73\u53F0\u6838\u5BF9\u6743\u9650\u3001\u4E8B\u4EF6\u8BA2\u9605\u65B9\u5F0F\uFF08\u9009\u62E9\u300C\u4F7F\u7528\u957F\u8FDE\u63A5\u63A5\u6536\u4E8B\u4EF6\u300D\uFF09\u7B49\u914D\u7F6E\u3002" })
-      ] })
-    ] });
-  }
-  function PersonalTab({ draft, status, onDraftChange }) {
-    const rules = draft.personalChats;
-    const validInterval = validPollInterval(draft.personalPollIntervalSec);
-    const setRules = (personalChats) => onDraftChange({ personalChats });
-    const update = (i3, patch) => setRules(rules.map((rule, j3) => i3 === j3 ? { ...rule, ...patch } : rule));
-    const state = status?.pollerState ?? "off";
-    return /* @__PURE__ */ u3(S, { children: [
-      /* @__PURE__ */ u3(
-        Card,
-        {
-          title: "\u4E2A\u4EBA\u81EA @\uFF08lark-cli\uFF09",
-          description: "\u4EC5\u5904\u7406\u767D\u540D\u5355\u4F1A\u8BDD\u4E2D\u672C\u4EBA\u53D1\u51FA\u7684\u6D88\u606F\u3002\u4FDD\u5B58\u540E\u751F\u6548\u3002",
-          actions: /* @__PURE__ */ u3(StatusPill, { dot: true, tone: POLLER_TONE[state], children: [
-            "User Poller \xB7 ",
-            POLLER_LABEL[state]
-          ] }),
-          children: [
-            status?.pollerError && /* @__PURE__ */ u3(Alert, { children: [
-              "\u6700\u8FD1\u9519\u8BEF\uFF1A",
-              status.pollerError
-            ] }),
-            /* @__PURE__ */ u3(
-              Switch,
-              {
-                label: "\u542F\u7528\u4E2A\u4EBA\u81EA @",
-                checked: draft.personalSelfAtEnabled,
-                onChange: (personalSelfAtEnabled) => onDraftChange({ personalSelfAtEnabled }),
-                hint: "\u4F7F\u7528\u672C\u673A lark-cli \u7684\u7528\u6237\u6388\u6743\uFF0C\u4E0E Bot WS \u72EC\u7ACB\u3002\u8BF7\u5148\u5728\u300C\u8FDE\u63A5\u300D\u9009\u62E9 Orca Bot\u3002"
-              }
-            ),
-            /* @__PURE__ */ u3(Field, { label: "Owner open_id", htmlFor: "personal-owner", children: /* @__PURE__ */ u3(
-              "input",
-              {
-                id: "personal-owner",
-                class: "input",
-                value: draft.ownerOpenId,
-                placeholder: "ou_owner_example",
-                onInput: (e3) => onDraftChange({ ownerOpenId: e3.currentTarget.value })
-              }
-            ) }),
-            /* @__PURE__ */ u3(Field, { label: "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09", htmlFor: "personal-interval", hint: "5\u2013120 \u79D2\uFF1B\u7A7A\u95F2\u65F6\u964D\u4F4E\u8F6E\u8BE2\u9891\u7387\u3002", children: [
-              /* @__PURE__ */ u3(
-                "input",
-                {
-                  id: "personal-interval",
-                  class: "input",
-                  type: "number",
-                  min: "5",
-                  max: "120",
-                  value: Number.isNaN(draft.personalPollIntervalSec) ? "" : draft.personalPollIntervalSec,
-                  "aria-invalid": !validInterval,
-                  onInput: (e3) => onDraftChange({ personalPollIntervalSec: e3.currentTarget.valueAsNumber })
-                }
-              ),
-              !validInterval && /* @__PURE__ */ u3(Alert, { children: "\u8F6E\u8BE2\u95F4\u9694\u8BF7\u586B\u5199 5\u2013120 \u4E4B\u95F4\u7684\u6574\u6570\u3002" })
-            ] })
-          ]
-        }
-      ),
-      /* @__PURE__ */ u3(
-        Card,
-        {
-          title: "\u4F1A\u8BDD\u767D\u540D\u5355",
-          description: "\u6BCF\u4E2A chat_id \u4E00\u6761\u89C4\u5219\u3002\u672C\u4EBA\u8BDD\u9898\u9700\u8981 im:message.send_as_user\u3002",
-          actions: /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-sm", onClick: () => setRules([...rules, {
-            chatId: "",
-            chatType: "group",
-            replyAs: "bot",
-            followUp: "owner"
-          }]), children: "\u6DFB\u52A0\u4F1A\u8BDD" }),
-          children: [
-            !rules.length && /* @__PURE__ */ u3(
-              EmptyState,
-              {
-                title: "\u5C1A\u672A\u76D1\u542C\u4EFB\u4F55\u4F1A\u8BDD",
-                hint: "\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u6DFB\u52A0\u4F1A\u8BDD\u300D\uFF0C\u6309 chat_id \u9010\u6761\u914D\u7F6E\u89E6\u53D1\u4E0E\u56DE\u590D\u65B9\u5F0F\u3002"
-              }
-            ),
-            rules.map((rule, i3) => /* @__PURE__ */ u3("div", { class: "personal-rule", children: [
-              /* @__PURE__ */ u3("div", { class: "personal-rule-head", children: [
-                /* @__PURE__ */ u3("span", { class: "personal-rule-title", children: [
-                  "\u4F1A\u8BDD ",
-                  i3 + 1
-                ] }),
-                /* @__PURE__ */ u3(
-                  "button",
-                  {
-                    class: "btn btn-sm personal-rule-remove",
-                    type: "button",
-                    onClick: () => setRules(rules.filter((_2, j3) => i3 !== j3)),
-                    children: "\u79FB\u9664"
-                  }
-                )
-              ] }),
-              /* @__PURE__ */ u3(Field, { label: "\u4F1A\u8BDD chat_id", htmlFor: `personal-chat-${i3}`, children: /* @__PURE__ */ u3(
-                "input",
-                {
-                  id: `personal-chat-${i3}`,
-                  class: "input mono",
-                  "aria-label": "chat_id",
-                  value: rule.chatId,
-                  placeholder: "oc_group_example",
-                  onInput: (e3) => update(i3, { chatId: e3.currentTarget.value })
-                }
-              ) }),
-              /* @__PURE__ */ u3("div", { class: "personal-options", children: [
-                /* @__PURE__ */ u3(Field, { label: "\u4F1A\u8BDD\u7C7B\u578B", htmlFor: `personal-type-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
-                  /* @__PURE__ */ u3(
-                    "select",
-                    {
-                      id: `personal-type-${i3}`,
-                      class: "select",
-                      "aria-label": "\u4F1A\u8BDD\u7C7B\u578B",
-                      value: rule.chatType,
-                      onChange: (e3) => update(i3, { chatType: e3.currentTarget.value }),
-                      children: [
-                        /* @__PURE__ */ u3("option", { value: "group", children: "\u7FA4\u804A group" }),
-                        /* @__PURE__ */ u3("option", { value: "p2p", children: "\u79C1\u804A p2p" })
-                      ]
-                    }
-                  ),
-                  /* @__PURE__ */ u3(Chevron, {})
-                ] }) }),
-                /* @__PURE__ */ u3(Field, { label: "\u56DE\u590D\u8EAB\u4EFD", htmlFor: `personal-reply-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
-                  /* @__PURE__ */ u3(
-                    "select",
-                    {
-                      id: `personal-reply-${i3}`,
-                      class: "select",
-                      "aria-label": "\u56DE\u590D\u8EAB\u4EFD",
-                      value: rule.replyAs,
-                      onChange: (e3) => update(i3, { replyAs: e3.currentTarget.value }),
-                      children: [
-                        /* @__PURE__ */ u3("option", { value: "bot", children: "Bot \u8BDD\u9898" }),
-                        /* @__PURE__ */ u3("option", { value: "owner-dm", children: "\u4EC5\u79C1\u804A\u6211" }),
-                        /* @__PURE__ */ u3("option", { value: "user", children: "\u672C\u4EBA\u8BDD\u9898" })
-                      ]
-                    }
-                  ),
-                  /* @__PURE__ */ u3(Chevron, {})
-                ] }) }),
-                /* @__PURE__ */ u3(Field, { label: "\u8BDD\u9898\u7EED\u804A", htmlFor: `personal-followup-${i3}`, children: /* @__PURE__ */ u3("div", { class: "select-wrap", children: [
-                  /* @__PURE__ */ u3(
-                    "select",
-                    {
-                      id: `personal-followup-${i3}`,
-                      class: "select",
-                      "aria-label": "\u8BDD\u9898\u7EED\u804A",
-                      value: rule.followUp,
-                      onChange: (e3) => update(i3, { followUp: e3.currentTarget.value }),
-                      children: [
-                        /* @__PURE__ */ u3("option", { value: "owner", children: "\u8BDD\u9898\u5185\u81EA\u52A8\u7EED\u804A" }),
-                        /* @__PURE__ */ u3("option", { value: "explicit", children: "\u6BCF\u6B21\u9700 @" })
-                      ]
-                    }
-                  ),
-                  /* @__PURE__ */ u3(Chevron, {})
-                ] }) })
-              ] }),
-              rule.chatType === "p2p" && /* @__PURE__ */ u3(Field, { label: "\u79C1\u804A\u524D\u7F00\uFF08\u53EF\u9009\uFF09", htmlFor: `personal-prefix-${i3}`, hint: "\u672B\u5C3E\u7A7A\u683C\u4F1A\u4FDD\u7559\u3002", children: /* @__PURE__ */ u3(
-                "input",
-                {
-                  id: `personal-prefix-${i3}`,
-                  class: "input",
-                  "aria-label": "\u79C1\u804A\u524D\u7F00",
-                  placeholder: "/orca ",
-                  value: rule.p2pPrefix ?? "",
-                  onInput: (e3) => update(i3, { p2pPrefix: e3.currentTarget.value })
-                }
-              ) })
-            ] }, i3))
-          ]
-        }
-      )
+      ) : null,
+      /* @__PURE__ */ u3("p", { class: "footnote", children: "\u652F\u6301\u6587\u672C\u3001\u5F15\u7528\u56DE\u590D\u4E0E\u5408\u5E76\u8F6C\u53D1\uFF1B\u56FE\u7247/\u6587\u4EF6\u4EC5\u663E\u793A\u5360\u4F4D\u8BF4\u660E\uFF0C\u4E0D\u4E0B\u8F7D\u5185\u5BB9\u3002\u957F\u56DE\u590D\u6309 4000 \u5B57\u7B26\u5206\u6BB5\uFF1B\u5378\u8F7D\u63D2\u4EF6\u4F1A\u5220\u9664\u5DF2\u4FDD\u5B58\u5BC6\u94A5\u4E0E\u6620\u5C04\u3002" })
     ] });
   }
 
@@ -1644,35 +2072,34 @@ ${value}` : value;
     return `\u94FE\u63A5\u7EA6 ${Math.ceil(expireIn / 60)} \u5206\u949F\u5185\u6709\u6548\u3002`;
   }
   function Setup(props) {
-    const { status, tab, onTab } = props;
+    const { status, tab, onTab, onOpenPersonal } = props;
     const state = status?.state ?? "disconnected";
     return /* @__PURE__ */ u3("div", { class: "stack", children: [
       /* @__PURE__ */ u3("section", { class: "hero", children: [
         /* @__PURE__ */ u3("h1", { class: "hero-title", children: "\u8FDE\u63A5\u98DE\u4E66" }),
-        /* @__PURE__ */ u3("p", { class: "hero-lead", children: "\u628A Feishu / Lark \u6D88\u606F\u63A5\u5230\u4E00\u4E2A Orca Bot \u804A\u5929\u3002App Secret \u53EA\u5199\u5165\u7CFB\u7EDF\u5BC6\u94A5\u5E93\uFF0C\u4E0D\u4F1A\u51FA\u73B0\u5728\u9762\u677F\u91CC\u3002" })
-      ] }),
-      /* @__PURE__ */ u3("div", { class: "steps", children: [
-        /* @__PURE__ */ u3("article", { class: "step-card", children: [
-          /* @__PURE__ */ u3("span", { class: "step-index", children: "1" }),
-          /* @__PURE__ */ u3("h3", { children: "\u521B\u5EFA\u5E94\u7528" }),
-          /* @__PURE__ */ u3("p", { children: "\u626B\u7801\u4E00\u952E\u521B\u5EFA\uFF0C\u6216\u5728\u5F00\u653E\u5E73\u53F0\u624B\u52A8\u521B\u5EFA\u4F01\u4E1A\u81EA\u5EFA\u5E94\u7528\u3002" })
-        ] }),
-        /* @__PURE__ */ u3("article", { class: "step-card", children: [
-          /* @__PURE__ */ u3("span", { class: "step-index", children: "2" }),
-          /* @__PURE__ */ u3("h3", { children: "\u4FDD\u5B58\u5BC6\u94A5" }),
-          /* @__PURE__ */ u3("p", { children: "App Secret \u53EA\u8FDB\u5165\u7CFB\u7EDF\u5BC6\u94A5\u5E93\uFF1B\u5BC6\u94A5\u4E0D\u53EF\u7528\u65F6\u62D2\u7EDD\u4FDD\u5B58\u3002" })
-        ] }),
-        /* @__PURE__ */ u3("article", { class: "step-card", children: [
-          /* @__PURE__ */ u3("span", { class: "step-index", children: "3" }),
-          /* @__PURE__ */ u3("h3", { children: "\u9009\u62E9 Bot" }),
-          /* @__PURE__ */ u3("p", { children: "\u6388\u6743\u5B8C\u6210\u540E\u9009\u62E9 Orca Bot\uFF0C\u5E76\u8BBE\u7F6E\u56DE\u590D\u7B49\u5F85\u4E0E\u8BBF\u95EE\u63A7\u5236\u3002" })
+        /* @__PURE__ */ u3("p", { class: "hero-lead", children: "\u5C06\u98DE\u4E66 / Lark \u6D88\u606F\u6865\u63A5\u5230\u672C\u673A Orca Bot\u3002App Secret \u4EC5\u5199\u5165\u7CFB\u7EDF\u5BC6\u94A5\u5E93\uFF0C\u4E0D\u843D\u660E\u6587\u3002" }),
+        /* @__PURE__ */ u3("ol", { class: "stepper", "aria-label": "\u63A5\u5165\u6B65\u9AA4", children: [
+          /* @__PURE__ */ u3("li", { class: "stepper-item is-current", children: [
+            /* @__PURE__ */ u3("span", { class: "step-index", children: "1" }),
+            /* @__PURE__ */ u3("span", { children: "\u63A5\u5165\u5E94\u7528" })
+          ] }),
+          /* @__PURE__ */ u3("li", { class: "stepper-sep", "aria-hidden": "true", children: "\u203A" }),
+          /* @__PURE__ */ u3("li", { class: "stepper-item", children: [
+            /* @__PURE__ */ u3("span", { class: "step-index", children: "2" }),
+            /* @__PURE__ */ u3("span", { children: "\u9009\u62E9 Bot" })
+          ] }),
+          /* @__PURE__ */ u3("li", { class: "stepper-sep", "aria-hidden": "true", children: "\u203A" }),
+          /* @__PURE__ */ u3("li", { class: "stepper-item", children: [
+            /* @__PURE__ */ u3("span", { class: "step-index", children: "3" }),
+            /* @__PURE__ */ u3("span", { children: "\u914D\u7F6E\u8BBF\u95EE" })
+          ] })
         ] })
       ] }),
       /* @__PURE__ */ u3(
         Card,
         {
-          title: "\u63A5\u5165\u65B9\u5F0F",
-          description: "\u63A8\u8350\u626B\u7801\u4E00\u952E\u6388\u6743\uFF1B\u5E73\u53F0\u9650\u5236\u6216\u5DF2\u6709\u5E94\u7528\u65F6\u53EF\u624B\u52A8\u586B\u5199\u3002",
+          title: "\u63A5\u5165\u98DE\u4E66\u5E94\u7528",
+          description: "\u63A8\u8350\u626B\u7801\u4E00\u952E\u521B\u5EFA\u5E76\u6388\u6743\uFF1B\u5DF2\u6709\u81EA\u5EFA\u5E94\u7528\u6216\u79DF\u6237\u53D7\u9650\u65F6\u53EF\u624B\u52A8\u586B\u5199\u3002",
           actions: /* @__PURE__ */ u3(StatusPill, { tone: CONNECTION_TONE[state], dot: true, children: CONNECTION_LABEL[state] }),
           children: [
             /* @__PURE__ */ u3("div", { class: "subtabs", role: "tablist", "aria-label": "\u63A5\u5165\u65B9\u5F0F", children: [
@@ -1703,7 +2130,16 @@ ${value}` : value;
           ]
         }
       ),
-      /* @__PURE__ */ u3("p", { class: "footnote", children: "\u53EA\u5904\u7406\u6587\u672C\u6D88\u606F\uFF1B\u957F\u56DE\u590D\u6309 4000 \u5B57\u7B26\u5206\u6BB5\uFF1B\u5378\u8F7D\u63D2\u4EF6\u4F1A\u5220\u9664\u4FDD\u5B58\u7684\u5BC6\u94A5\u4E0E\u6620\u5C04\u3002" })
+      /* @__PURE__ */ u3(
+        Card,
+        {
+          title: "\u4EC5\u4F7F\u7528\u4E2A\u4EBA\u81EA @\uFF1F",
+          description: "\u65E0\u9700\u521B\u5EFA\u98DE\u4E66\u5E94\u7528\uFF1A\u901A\u8FC7\u672C\u673A lark-cli \u7528\u6237\u6388\u6743\uFF0C\u5373\u53EF\u5728\u6307\u5B9A\u4F1A\u8BDD\u91CC\u81EA @ \u89E6\u53D1\u672C\u673A Bot\u3002",
+          actions: /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-sm", onClick: onOpenPersonal, children: "\u524D\u5F80\u914D\u7F6E" }),
+          children: /* @__PURE__ */ u3("p", { class: "field-hint", children: "\u652F\u6301\u7FA4\u804A\u8BDD\u9898\u4E0E\u672C\u4EBA\u79C1\u804A\uFF0C\u540E\u7EED\u4E5F\u53EF\u968F\u65F6\u518D\u56DE\u6765\u7ED1\u5B9A\u98DE\u4E66\u5E94\u7528\u3002" })
+        }
+      ),
+      /* @__PURE__ */ u3("p", { class: "footnote", children: "\u652F\u6301\u6587\u672C\u3001\u5F15\u7528\u56DE\u590D\u4E0E\u5408\u5E76\u8F6C\u53D1\uFF1B\u56FE\u7247/\u6587\u4EF6\u4EC5\u663E\u793A\u5360\u4F4D\u8BF4\u660E\uFF0C\u4E0D\u4E0B\u8F7D\u5185\u5BB9\u3002\u957F\u56DE\u590D\u6309 4000 \u5B57\u7B26\u5206\u6BB5\uFF1B\u5378\u8F7D\u63D2\u4EF6\u4F1A\u5220\u9664\u5DF2\u4FDD\u5B58\u5BC6\u94A5\u4E0E\u6620\u5C04\u3002" })
     ] });
   }
   function QrForm({
@@ -1886,22 +2322,7 @@ ${value}` : value;
 
   // src/panel/app.tsx
   var EMPTY_CONFIG = {
-    appId: "",
-    domain: "feishu",
-    botName: "",
-    dmAllowlist: [],
-    groupsEnabled: false,
-    groupAllowlist: [],
-    groupSenderAllowlist: [],
-    groupReplyMode: "in-place",
-    ownerOpenId: "",
-    personalSelfAtEnabled: false,
-    personalPollIntervalSec: 8,
-    personalChats: [],
-    routableBots: [],
-    onItReaction: true,
-    showProgress: false,
-    replyTimeoutMinutes: 2,
+    ...DEFAULT_CONFIG,
     hasSecret: false
   };
   function App() {
@@ -2118,8 +2539,10 @@ ${value}` : value;
           };
           try {
             const payload = typeof input === "function" ? input() : input;
-            for (const key of PERSONAL_KEYS) {
-              if (payload[key] === configRef.current[key]) delete payload[key];
+            if (!("meetingExcludedBotDelta" in payload)) {
+              for (const key of PERSONAL_KEYS) {
+                if (payload[key] === configRef.current[key]) delete payload[key];
+              }
             }
             const saved = await request("config.save", payload);
             release();
@@ -2142,15 +2565,14 @@ ${value}` : value;
       },
       [refreshConfig, refreshStatus, releasePending, runExclusive, showToast]
     );
-    const autoSave = q2(
-      (patch) => {
-        const keys = Object.keys(patch).filter(isDiscreteDraftKey);
+    const commitOptimisticSave = q2(
+      (patch, keys, buildPayload) => {
         for (const key of keys) {
           pendingDiscreteRef.current.set(key, (pendingDiscreteRef.current.get(key) ?? 0) + 1);
         }
         commitDraft({ ...draftRef.current, ...patch });
         setSettingsError(null);
-        void enqueueSave(() => buildDiscreteSaveInput(configRef.current, patch), {
+        void enqueueSave(buildPayload, {
           successToast: "\u5DF2\u81EA\u52A8\u4FDD\u5B58",
           pendingKeys: keys,
           onFailure: (message) => {
@@ -2161,6 +2583,24 @@ ${value}` : value;
         });
       },
       [commitDraft, enqueueSave, showToast]
+    );
+    const autoSave = q2(
+      (patch) => {
+        const keys = Object.keys(patch).filter(isDiscreteDraftKey);
+        commitOptimisticSave(patch, keys, () => buildDiscreteSaveInput(configRef.current, patch));
+      },
+      [commitOptimisticSave]
+    );
+    const toggleMeetingExcluded = q2(
+      (botName, excluded) => {
+        const target = botName.trim();
+        if (!target) return;
+        const nextList = toggleBotName(draftRef.current.meetingExcludedBots, target, excluded);
+        commitOptimisticSave({ meetingExcludedBots: nextList }, ["meetingExcludedBots"], () => ({
+          meetingExcludedBotDelta: { bot: target, excluded }
+        }));
+      },
+      [commitOptimisticSave]
     );
     const saveText = q2(() => {
       if (savingTextRef.current) return Promise.resolve(false);
@@ -2312,8 +2752,12 @@ ${value}` : value;
       setBusy(true);
       setSetupError(null);
       try {
+        const payload = draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current));
+        if (JSON.stringify(payload.meetingExcludedBots) === JSON.stringify(configRef.current.meetingExcludedBots)) {
+          delete payload.meetingExcludedBots;
+        }
         const saved = await request("config.save", {
-          ...draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current)),
+          ...payload,
           skipReconnect: true
         });
         if (!saved.ok) {
@@ -2336,8 +2780,12 @@ ${value}` : value;
       setSettingsError(null);
       try {
         return await runExclusive(async () => {
+          const payload = draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current));
+          if (JSON.stringify(payload.meetingExcludedBots) === JSON.stringify(configRef.current.meetingExcludedBots)) {
+            delete payload.meetingExcludedBots;
+          }
           const saved = await request("config.save", {
-            ...draftToInput(draftRef.current, dirtyPersonalFields(draftRef.current, configRef.current)),
+            ...payload,
             skipReconnect: true
           });
           if (!saved.ok) {
@@ -2446,13 +2894,21 @@ ${value}` : value;
           /* @__PURE__ */ u3("span", { class: "brand-icon", children: /* @__PURE__ */ u3(BrandMark, {}) }),
           /* @__PURE__ */ u3("span", { class: "brand-name", children: "Feishu Bridge Personal" })
         ] }),
-        /* @__PURE__ */ u3("div", { class: "topbar-actions", children: [
-          view === "setup" ? /* @__PURE__ */ u3("button", { type: "button", class: "btn btn-sm", onClick: () => {
-            setSettingsTab(configured ? "connect" : "personal");
-            setView("settings");
-          }, children: configured ? "\u8FD4\u56DE\u8BBE\u7F6E" : "\u4E2A\u4EBA\u81EA @" }) : null,
+        /* @__PURE__ */ u3("div", { class: "topbar-actions", children: view === "setup" ? /* @__PURE__ */ u3(S, { children: [
+          /* @__PURE__ */ u3(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                setSettingsTab(configured ? "connect" : "personal");
+                setView("settings");
+              },
+              children: configured ? "\u8FD4\u56DE\u8BBE\u7F6E" : "\u4E2A\u4EBA\u81EA @"
+            }
+          ),
           topbarState
-        ] })
+        ] }) : null })
       ] }),
       /* @__PURE__ */ u3("main", { class: `content ${view === "settings" && textDirty ? "has-save-bar" : ""}`, children: loading ? /* @__PURE__ */ u3("div", { class: "stack", children: [
         /* @__PURE__ */ u3(Skeleton, { width: "46%", height: "26px" }),
@@ -2488,7 +2944,11 @@ ${value}` : value;
           onOpenAuthUrl: openAuthUrl,
           onSaveSecret: () => void saveSecret(),
           onClearSecret: () => setConfirmClear(true),
-          onSaveAndEnter: () => void saveAndEnter()
+          onSaveAndEnter: () => void saveAndEnter(),
+          onOpenPersonal: () => {
+            setSettingsTab("personal");
+            setView("settings");
+          }
         }
       ) : /* @__PURE__ */ u3(
         Settings,
@@ -2498,6 +2958,7 @@ ${value}` : value;
           draft,
           onDraftChange: patchDraft,
           onAutoSave: autoSave,
+          onToggleMeetingExcluded: toggleMeetingExcluded,
           textDirty,
           bots,
           botsError,

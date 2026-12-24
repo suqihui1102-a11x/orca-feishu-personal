@@ -46,6 +46,7 @@ test('a valid config is normalised, including string textareas', () => {
       personalPollIntervalSec: 8,
       personalChats: [],
       routableBots: [],
+      meetingExcludedBots: [],
       onItReaction: true,
       showProgress: false,
       replyTimeoutMinutes: 2
@@ -112,6 +113,15 @@ test('routableBots is a bounded, de-duplicated name list', () => {
   assert.deepEqual(
     normalizeConfig({ routableBots: ['Bot B', ' bot b ', 'Bot A', 42] }).routableBots,
     ['Bot B', 'bot b', 'Bot A']
+  )
+})
+
+test('meetingExcludedBots preserves more than 20 bots and #-prefixed names without truncation', () => {
+  const twentyOne = Array.from({ length: 21 }, (_, idx) => `Bot_${idx + 1}`)
+  assert.deepEqual(normalizeConfig({ meetingExcludedBots: twentyOne }).meetingExcludedBots, twentyOne)
+  assert.deepEqual(
+    normalizeConfig({ meetingExcludedBots: ['#Private', ' #private ', 'Normal'] }).meetingExcludedBots,
+    ['#Private', 'Normal']
   )
 })
 
