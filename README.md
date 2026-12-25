@@ -16,8 +16,8 @@
   <a href="https://github.com/suqihui1102-a11x/orca-feishu-personal/actions/workflows/security.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/suqihui1102-a11x/orca-feishu-personal/security.yml?branch=main&style=flat-square&label=Security&color=38bdf8" alt="Security Status" />
   </a>
-  <img src="https://img.shields.io/badge/version-v0.4.3-0ea5e9?style=flat-square" alt="Version v0.4.3" />
-  <img src="https://img.shields.io/badge/Orca-%3E%3D1.4.248-1e293b?style=flat-square" alt="Orca >=1.4.248" />
+  <img src="https://img.shields.io/badge/version-v0.5.0-0ea5e9?style=flat-square" alt="Version v0.5.0" />
+  <img src="https://img.shields.io/badge/Orca-%3E%3D1.4.274-1e293b?style=flat-square" alt="Orca >=1.4.274" />
   <img src="https://img.shields.io/badge/capabilities-secrets%3Aown%20%7C%20storage%3Aown-14b8a6?style=flat-square" alt="Minimal Capabilities" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT License" />
@@ -53,8 +53,9 @@
 | **🧵 严格话题隔离** | 群聊支持 `thread` 模式，按 `(appId, chatId, rootMessageId)` 独立绑定 Orca 会话与串行队列；禁用 SDK 跨话题消息批合并，根消息撤回即中止，绝不越界漏发至群主时间线。 |
 | **🔀 双入口协同驱动** | 同时支持 **Bot WS 长连接**（无需 Webhook / 公网回调 / MCP）与可选的 **个人自 `@` 轮询**（`lark-cli --as user`），共用统一 Bridge、去重表与防循环锁，断开 Bot WS 不影响个人轮询。 |
 | **🎯 三通道精准回传** | 按会话灵活选择 **Bot 话题 (`bot`)**、**无打扰私聊回群 (`owner-dm`)** 或 **本人身份话题 (`user`)**；建好话题后默认支持 Owner 话题内直聊自动续接，自动忽略其他成员插话。 |
-| **🤖 多 Bot 路由与命令** | 主 Bot 默认接管，白名单勾选后支持 `/<BotName> <需求>` 定向触发，内置 `/new` 精准重置会话、`/status` 脱敏查状态；支持 `OnIt` 处理表情与侧栏/宽屏双视图面板。 |
-| **🛡️ 企业级安全默认** | 默认拒绝、严格双层群白名单（群 `chat_id` + 群发送者 `open_id`，空名单 = 无人可驱动）、App Secret 仅存 OS 密钥库、自动合并系统根证书（不关闭 TLS 校验）、零遥测、引用/合并转发在不可信边界内匿名展开。 |
+| **🤖 多 Bot 路由与会话命令** | 主 Bot 默认接管，白名单勾选后支持 `/<BotName> <需求>` 定向触发；内置 `/new` 重置、`/status` 脱敏查状态、私聊专属 `/chats` 与 `/use <序号>` 一键切换会话，命令回复支持结构化飞书交互卡片与纯文本降级；私聊跨日或长轮次附轻提醒。 |
+| **🎙️ 飞书进行中会议副驾驶** | 私聊支持 `/meet` 基于 `lark-cli --as user` 零 Token 查活跃会议、按 `meeting_id` 独立隔离上下文并增量注入实时转写/共享文档问答，支持 `/meet /<Bot> <任务>` 一键 `--chat new` 派活；通过 `meetingExcludedBots` 阻止指定隔离 Bot 接触会议内容。 |
+| **🛡️ 企业级安全默认** | 默认拒绝、严格双层群白名单（群 `chat_id` + 群发送者 `open_id`，空名单 = 无人可驱动）、App Secret 仅存 OS 密钥库、自动合并系统根证书（不关闭 TLS 校验）、零遥测、引用/合并转发与会议上下文均在不可信边界内脱敏展开。 |
 
 ### 双入口与回复策略一览
 
@@ -86,8 +87,8 @@
 
 ### 前置条件
 
-- **Orca** `>= 1.4.248`，本机 `PATH` 可找到 `orca` CLI（Linux 优先识别 `orca-ide`，也可通过 `ORCA_CLI_COMMAND` 指定路径）。
-- 如需开启可选的「个人自 `@`」：本机 `PATH` 需可找到已完成用户态授权的 `lark-cli`。
+- **Orca** `>= 1.4.274`，本机 `PATH` 可找到 `orca` CLI（Linux 优先识别 `orca-ide`，也可通过 `ORCA_CLI_COMMAND` 指定路径）。
+- 如需开启可选的「个人自 `@`」或 `/meet` 会中副驾驶：本机 `PATH` 需可找到已完成用户态授权的 `lark-cli`。
 
 ### 1. 安装 / 加载插件
 
@@ -200,13 +201,17 @@ orca plugin dev reload . --approve <fingerprint>
 | `/<BotName> <需求>` | 将本条消息路由至已勾选白名单中的对应本机 Bot（大小写不敏感精确匹配）；未勾选的名称按普通文本发给主 Bot。话题模式中首条可定 Bot，续聊锁定原 Bot，换 Bot 请新开话题。 |
 | `/new` | 重置当前普通会话或当前话题的 Orca 会话映射，下一条消息新建聊天（话题熔断暂停后也可用显式 `/new` 恢复）；若存储删除失败会明确提示而不误报成功。 |
 | `/new <BotName> [需求]`<br>`/<BotName> /new [需求]` | 仅重置指定可路由 Bot 的映射，并可选紧跟一段新需求直接开启新对话。 |
-| `/status [BotName]` | 直接返回当前绑定 Bot、连接/话题身份、会话绑定状态、群回复模式与可路由 Bot 列表；**绝不输出 App Secret 或白名单 ID**，不消耗 Bot 回合。 |
+| `/status [BotName]` | 以结构化飞书卡片返回当前绑定 Bot、连接/话题身份、会话绑定状态、最近活跃时间、活跃会议数量、群回复模式与可路由 Bot 列表；**绝不输出 App Secret 或白名单 ID**，不消耗 Bot 回合。 |
+| `/chats [BotName]` | **仅限 Owner 个人私聊（DM）**：列出当前绑定、会议会话、近期历史与未归属其他受众的本机桌面活跃会话（最多 10 条，fail-closed 绝不暴露其他受众会话）。 |
+| `/use [BotName] <序号>` | **仅限 Owner 个人私聊（DM）**：将当前私聊映射切换到 `/chats` 列表中的第 `<序号>` 个会话，并串行锁定会话复用避免并发错配。 |
+| `/meet`<br>`/meet [序号] <问题>`<br>`/meet [序号] /<BotName> <任务>`<br>`/meet /new [序号]` | **仅限 Owner 个人私聊（DM）**：零 Token 查当前进行中的飞书会议（多场并行按 1–9 编号选择）；按 `meeting_id` 独立隔离上下文并增量注入实时转写/共享文档问答，或通过 `/meet /<BotName>` 直接 `--chat new` 派活；`/meet /new` 或 `/new /meet` 重置会议会话绑定；命中 `meetingExcludedBots` 的 Bot 会被明确拒绝接触会议上下文。 |
 
 > 所有命令同样先经过完整白名单与提及策略校验，不会绕过访问控制。
 
 ### 增强交互能力
 
-- **主标签页宽屏视图**：除右侧栏外，通过 `customEditors` + `newFiles` 支持打开 `.feishu-bridge-personal` 文件进入宽屏面板，与侧栏实时双向同步且按字段隔离草稿脏状态（多面板同时编辑不会互相覆盖已关闭的个人配置）。
+- **主标签页宽屏与分组设置面板**：除右侧栏外，通过 `customEditors` + `newFiles` 支持打开 `.feishu-bridge-personal` 文件进入宽屏面板（macOS grouped inset 风格），与侧栏实时双向同步且按字段隔离草稿脏状态（多面板同时编辑不会互相覆盖已关闭的个人配置）。
+- **结构化交互卡片与私聊轻提醒**：`/status`、`/chats`、`/use`、`/meet` 及操作提示优先发送飞书结构化交互卡片（所有动态标题/ID 经脱敏与 `lark_md` 转义，不支持卡片的通道自动降级为纯文本）；私聊会话跨日或自第 15 轮起每 5 轮附带一行 `/new` / `/chats` 轻提醒，防止单会话无限滚雪球。
 - **处理状态表情 (`OnIt`)**：默认开启，开始处理时添加 `OnIt`（租户不支持时依次回退 `EYES`、`THUMBSUP`），结束后按 `reaction_id` 精确删除；`owner-dm` 与 `user` 本人话题下不加表情。
 - **分级进度卡片（默认关闭）**：开启后每 2 秒轮询并按 1.5 秒节流原地更新卡片（仅在确认本轮 handoff 已进入 transcript 后更新，避免短暂展示上一轮步骤）：
   - **群聊基础卡**：仅显示状态、工具名/状态与耗时，不读本机日志库。
@@ -260,7 +265,9 @@ npm run check          # orca plugin check .
 | `orca-plugin.json` | Manifest v2：`trusted-worker`、侧栏面板、宽屏自定义编辑器、状态栏与命令、`secrets:own` + `storage:own` |
 | `assets/icon.png` / `cover.webp` / `architecture.svg` | 原创 512×512 应用图标、1600×1000 商店封面与双入口架构矢量图 |
 | `src/main.ts` | Worker 入口、连接与身份生命周期、串行配置保存、面板 IPC、状态栏与命令 |
-| `src/bridge.ts` | 每会话/每话题队列、策略接入、引用展开、handoff、轮询等待、进度卡、`OnIt` 与回传 |
+| `src/bridge.ts` / `src/bridge/locks.ts` | 每会话/每话题/每 Bot 互斥队列、策略接入、引用与会议上下文展开、handoff、轮询等待、进度卡、`OnIt` 与回传 |
+| `src/commands/` | 独立命令处理器（`chats.ts` 处理 `/chats` 与 `/use`、`status.ts` 处理 `/status`、`types.ts` 定义宿主接口） |
+| `src/meeting.ts` / `src/cards.ts` | 飞书进行中会议只读上下文格式化（含边界中和与体积截断）及命令回复结构化飞书卡片构建器 |
 | `src/delivery.ts` / `src/message-state.ts` | 三通道严格投递、幂等 UUID、持久化 `inbox`/`outbox`/`pending` 与 WS 待重试队列 |
 | `src/incoming.ts` / `src/thread-session.ts` | SDK 批处理安全参数、入站消息标准化、话题绑定存储与冲突校验 |
 | `src/lark-cli.ts` / `src/user-poller.ts` | `lark-cli --as user` 封装、白名单增量轮询、首轮安全 seed 与退避调度 |
@@ -282,6 +289,7 @@ npm run check          # orca plugin check .
 | **App ID / 开放平台** | 明文保存于插件 `storage`；`domain` 支持 `feishu`（默认）或 `lark`。 |
 | **App Secret** | 仅存系统密钥库；任何面板事件、配置视图与日志均不含密钥明文。 |
 | **Orca Bot & 多 Bot 路由** | 主 Bot 必选；可额外勾选最多 20 个本机 Bot 响应 `/<BotName>`。 |
+| **会议隔离名单（`meetingExcludedBots`）** | 禁止接收 `/meet` 飞书会议转写与共享文档的 Bot 名单（如个人创作/隔离型 Bot），不影响其普通 `/<BotName>` 路由。 |
 | **DM / 群 / 群发送者白名单** | 每行一个 ID，支持 `#` 注释自动去重；群发送者白名单严格，空名单拒绝全部群成员。 |
 | **群回复模式** | `in-place`（群内引用，默认）/ `thread`（严格话题）/ `owner-dm`（仅私聊触发者并附回群链接）。 |
 | **个人自 `@` 配置** | 包含总开关、`ownerOpenId`、轮询间隔（5–120 秒）及按 `chat_id` 唯一的会话规则数组。 |
@@ -328,6 +336,7 @@ GitHub Actions 在 `pull_request` 和推送 `main` 时并行执行 6 个固定�
 4. 群聊开启 `thread` 模式，同时在两个不同消息下 `@机器人` → 分别建独立话题与独立 Orca 会话，互不合并串台。
 5. 个人白名单群内发送 `@你自己 /status` 与 `@你自己 <需求>` → 按所配 `bot` / `owner-dm` / `user` 通道回传，且话题内直接发后续消息可自动续聊。
 6. 验证 `/<BotName>` 多 Bot 路由、`/new` 重置、引用回复匿名展开、超 4000 字 `(1/2)` 分段、断开/重连及卸载清理。
+7. 私聊验证 `/chats`、`/use <序号>`、`/meet` 活跃会议列表与增量问答、`/meet /<BotName>` 派活及 `meetingExcludedBots` 隔离阻断。
 
 </details>
 
