@@ -377,7 +377,10 @@ export class OrcaCli {
       '--json'
     ])
     const record = result && typeof result === 'object' ? (result as Record<string, unknown>) : {}
-    const entries = asArray(record.entries) as TranscriptEntry[]
+    if (!Array.isArray(record.entries)) {
+      throw new OrcaCliError('cli_bad_output', 'orca agent read 返回的会话记录格式异常。')
+    }
+    const entries = record.entries as TranscriptEntry[]
     return {
       text: newestAssistantText(entries),
       state: typeof record.state === 'string' ? record.state : null,

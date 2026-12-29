@@ -199,6 +199,7 @@ function setup(state: Record<string, unknown>, overrides: SetupOverrides = {}) {
   })
   return {
     bridge,
+    channel,
     sent,
     refused,
     stateFile,
@@ -2676,6 +2677,207 @@ test('/new 删除映射失败时提示失败，保留绑定并终止后续请求
     assert.match(ctx.logs.join(' '), /write failed/)
     assert.equal((await ctx.mappings.get('oc_dm_1'))?.orcaChatId, 'chat')
   } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('正常等待只读取 transcript，按 1/1.5/2 秒退避且不超过截止时间', async () => {
+  let now = Date.now()
+  const delays: number[] = []
+  const gateway = idleGateway()
+  let lists = 0
+  const list = gateway.listChats
+  gateway.listChats = bot => { lists++; return list(bot) }
+  const ctx = setup({}, {
+    gateway, mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+    options: { pollIntervalMs: undefined, replyTimeoutMs: 64_000 },
+    now: () => now, sleep: async delay => { delays.push(delay); now += delay }
+  })
+  try {
+    await ctx.bridge.handleMessage(dm('adaptive'))
+    await settle(ctx.bridge)
+    assert.equal(lists, 1)
+    assert.deepEqual(delays, [...Array(10).fill(1000), ...Array(34).fill(1500), 2000, 1000])
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('连续读失败才复核存活，列表异常继续等，确认关闭后结束', async () => {
+  const gateway = idleGateway()
+  let reads = 0
+  const probes: number[] = []
+  const list = gateway.listChats
+  gateway.listChats = async bot => {
+    probes.push(reads)
+    if (reads === 5) throw new Error('unknown')
+    return reads === 0 ? list(bot) : []
+  }
+  const read = gateway.readReply
+  gateway.readReply = async chat => {
+    if (![1, 3].includes(++reads)) throw new Error('broken')
+    return read(chat)
+  }
+  const ctx = setup({}, {
+    gateway, mappings: { oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 } },
+    options: { replyTimeoutMs: 60_000 }
+  })
+  try {
+    await ctx.bridge.handleMessage(dm('closed'))
+    await settle(ctx.bridge)
+    assert.deepEqual(probes, [0, 5, 7])
+    assert.equal(reads, 7)
+    assert.equal(ctx.sent.length, 1)
+    assert.match(textOf(ctx.sent[0])!, /超时/)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('表情未返回也能交接，普通群双卡并发，终态更新与移除表情互不阻塞', async () => {
+  const scripted = scriptedGateway()
+  const ctx = setup({}, { gateway: scripted.gateway, progress: true, reactions: true,
+    config: { dmAllowlist: ['ou_trusted'] } })
+  let added!: (id: string) => void
+  let posted!: () => void
+  let finished!: () => void
+  const adding = new Promise<string>(resolve => { added = resolve })
+  const posting = new Promise<void>(resolve => { posted = resolve })
+  const finishing = new Promise<void>(resolve => { finished = resolve })
+  const send = ctx.channel.send
+  const update = ctx.channel.updateCard!
+  const targets: string[] = []
+  ctx.channel.addReaction = () => adding
+  ctx.channel.send = async (...args) => {
+    if ('card' in args[1]) {
+      targets.push(args[0])
+      await posting
+    }
+    return send(...args)
+  }
+  ctx.channel.updateCard = async (id, card) => {
+    await update(id, card)
+    if (JSON.stringify(card).includes('已完成')) await finishing
+  }
+  try {
+    await ctx.bridge.handleMessage(group('parallel', 'ou_trusted'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(scripted.handoffs.length, 1)
+    assert.deepEqual(targets, ['oc_group', 'ou_trusted'])
+    const state = ctx.storage.data.get('messageState') as { pending: unknown[] }
+    assert.equal(state.pending.length, 2)
+    added('exact-id')
+    posted()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(ctx.updates.some(c => JSON.stringify(c.card).includes('已完成')))
+    assert.deepEqual(ctx.reactionRemoves, [{ messageId: 'parallel', reactionId: 'exact-id' }])
+  } finally {
+    added('exact-id')
+    posted()
+    finished()
+    await settle(ctx.bridge)
+    ctx.stateFile.cleanup()
+  }
+  assert.equal(ctx.reactionRemoves.length, 1)
+})
+
+test('并行双卡在私卡 pending 落盘期间撤销 DM 权限，不发细节也不读日志', async () => {
+  const spy = new ProgressSpyJournal()
+  const ctx = setup({}, { gateway: scriptedGateway().gateway, progress: true,
+    config: { dmAllowlist: ['ou_trusted'] }, journal: spy })
+  const begin = ctx.mappings.messages.begin.bind(ctx.mappings.messages)
+  let n = 0
+  ctx.mappings.messages.begin = async (...args) => {
+    await begin(...args)
+    if (++n === 2) ctx.config.dmAllowlist = []
+  }
+  try {
+    await ctx.bridge.handleMessage(group('revoke', 'ou_trusted'))
+    await settle(ctx.bridge)
+    assert.equal(spy.reads, 0)
+    assert.deepEqual(ctx.sent.map(s => s.chatId), ['oc_group', 'oc_group'])
+    assert.deepEqual((ctx.storage.data.get('messageState') as { pending: unknown[] }).pending, [])
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('切换 Owner 后旧桥迟到的交接和发现不能覆盖新桥的 DM 绑定或历史', async () => {
+  for (const stage of ['create', 'discover', 'reuse']) {
+    const old = scriptedGateway({ gateFirst: stage !== 'discover' })
+    const list = old.gateway.listChats
+    let release!: () => void
+    let entered!: () => void
+    const discovered = new Promise<void>(resolve => { entered = resolve })
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    old.gateway.listChats = async bot => {
+      if (stage === 'reuse') return [{ id: 'old', title: 'old', lastActivityAt: 1, lastSaid: null }]
+      const rows = await list(bot)
+      if (stage === 'discover' && rows.length) {
+        entered()
+        await blocked
+      }
+      return rows.map(row => ({ ...row, id: 'old' }))
+    }
+    const ctx = setup({}, { gateway: old.gateway, config: { ownerOpenId: 'ou_user' } })
+    try {
+      if (stage === 'reuse') await ctx.mappings.set('oc_dm_1', 'old')
+      await ctx.bridge.handleMessage(dm('old-turn'))
+      await (stage === 'discover' ? discovered : old.gated)
+      ctx.config.ownerOpenId = 'ou_new'
+      const stopped = ctx.bridge.stop()
+      await ctx.mappings.reset()
+      await stopped
+      const next = new Bridge({
+        gateway: scriptedGateway().gateway, channel: ctx.channel, mappings: ctx.mappings,
+        getConfig: () => ctx.config, log: () => {}
+      })
+      await next.handleMessage(dm('new-turn'))
+      await settle(next)
+      const current = await ctx.mappings.get('oc_dm_1')
+      assert.equal(current?.orcaChatId, 'chat-new-1')
+      old.release()
+      release()
+      await settle(ctx.bridge)
+      const persisted = new MappingStore(ctx.storage)
+      assert.deepEqual(await persisted.get('oc_dm_1'), current, stage)
+      assert.deepEqual((await persisted.listRecent('oc_dm_1')).map(row => row.orcaChatId), ['chat-new-1'], stage)
+    } finally {
+      old.release()
+      release()
+      ctx.stateFile.cleanup()
+    }
+  }
+})
+
+test('停止桥接只撤销未执行队列的 inbox，下一实例立即重投时每条只处理一次', async () => {
+  const old = scriptedGateway({ gateFirst: true })
+  const ctx = setup({}, { gateway: old.gateway })
+  try {
+    await ctx.bridge.handleMessage(dm('running'))
+    await old.gated
+    for (const id of ['queued1', 'queued2']) {
+      assert.deepEqual(await ctx.bridge.handleMessage(dm(id)), { allowed: true })
+    }
+    const stopping = ctx.bridge.stop()
+    const resetting = ctx.mappings.reset()
+    const fresh = scriptedGateway()
+    const next = new Bridge({
+      gateway: fresh.gateway, channel: ctx.channel, mappings: ctx.mappings,
+      getConfig: () => ctx.config, log: () => {}
+    })
+    for (const id of ['queued1', 'queued2']) {
+      assert.deepEqual(await next.handleMessage(dm(id)), { allowed: true })
+      assert.deepEqual(await next.handleMessage(dm(id)), { allowed: false, reason: 'duplicate' })
+    }
+    await Promise.all([stopping, resetting, settle(next)])
+    assert.deepEqual(await next.handleMessage(dm('running')), { allowed: false, reason: 'duplicate' })
+    assert.equal(fresh.handoffs.length, 2)
+    assert.match(fresh.handoffs[0], /\[ref: queued1\]/)
+    assert.match(fresh.handoffs[1], /\[ref: queued2\]/)
+  } finally {
+    old.release()
+    await settle(ctx.bridge)
     ctx.stateFile.cleanup()
   }
 })

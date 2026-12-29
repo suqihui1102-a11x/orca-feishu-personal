@@ -3,7 +3,7 @@ import { validRoute, type IncomingMessage } from './incoming'
 import type { LarkCli } from './lark-cli'
 import type { JsonStorage } from './mapping'
 import type { Decision } from './policy'
-import { RouteConflictError, type ThreadSession, type ThreadSessions } from './thread-session'
+import { RouteConflictError, threadKey, type ThreadSession, type ThreadSessions } from './thread-session'
 
 interface PollOptions {
   config: BridgeConfig
@@ -20,10 +20,15 @@ interface PollOptions {
 
 interface Cursor { start: number; at: number }
 
+// 列表可能晚于消息创建几十秒才可见，主列表和话题列表都需要重叠回看。
+const OVERLAP_MS = 90_000
+
 export class UserPollSource {
   private started = false
   private stopped = false
   private timer?: ReturnType<typeof setTimeout>
+  private cursors?: Record<string, Cursor>
+  private readonly threadReads = new Map<string, number>()
   private idle = 0
   private backoff = 0
   private readonly now: () => number
@@ -58,7 +63,8 @@ export class UserPollSource {
     }
     try {
       const now = this.now()
-      const raw = await storage.get(STORAGE_KEYS.personalCursors) as Record<string, Cursor> | null
+      const raw = this.cursors ?? await storage.get(STORAGE_KEYS.personalCursors) as Record<string, Cursor> | null
+      let changed = false
       if (this.stopped) return interval
       const cursors: Record<string, Cursor> = {}
       const jobs: Array<() => Promise<void>> = []
@@ -66,8 +72,10 @@ export class UserPollSource {
         s.ownerId === config.ownerOpenId && s.replyAs !== 'owner-dm' && !!s.threadId &&
         s.lastActiveAt >= now - 86_400_000 && config.personalChats.some(r =>
           r.chatId === s.chatId && (!s.personal || r.replyAs === s.replyAs)))
-        .sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 20)
+        .slice(0, 20)
       if (this.stopped) return interval
+      const eligible = new Set(recent.map(threadKey))
+      for (const key of this.threadReads.keys()) if (!eligible.has(key)) this.threadReads.delete(key)
       for (const rule of config.personalChats) {
         const key = JSON.stringify([config.appId, config.ownerOpenId, rule.chatId, rule.chatType])
         const saved = raw?.[key]
@@ -75,9 +83,17 @@ export class UserPollSource {
         const cursor = isFirst ? { start: now, at: now } : { ...saved }
         if (!isFirst) cursors[key] = cursor
         const floor = Math.max(cursor.start, now - 300_000)
-        const since = Math.max(floor, cursor.at - 90_000)
+        const since = Math.max(floor, cursor.at - OVERLAP_MS)
         const threadJobs = recent.filter(s => s.chatId === rule.chatId).map(session => async () => {
-          const result = await this.read(rule, Math.max(floor, session.createdAt), session)
+          const id = threadKey(session)
+          const last = this.threadReads.get(id)
+          const age = now - session.lastActiveAt
+          const gap = age < 300_000 ? 0 : age < 3_600_000 ? 30_000 : 120_000
+          if (last !== undefined && now - last < gap) return
+          // 只以本话题上次成功读完的时间为准，主列表推进不能跳过降频期间的回复。
+          const result = await this.read(rule, Math.max(floor, session.createdAt, (last ?? 0) - OVERLAP_MS), session)
+          if (!result.pending) this.threadReads.set(id, now)
+          else this.threadReads.delete(id)
           active ||= result.active
         })
         if (isFirst && this.options.seed) {
@@ -90,6 +106,7 @@ export class UserPollSource {
               .map(m => m.messageId))
             if (this.stopped) return
             cursors[key] = cursor
+            changed = true
             jobs.push(...threadJobs)
           })
           continue
@@ -97,7 +114,12 @@ export class UserPollSource {
         jobs.push(async () => {
           const result = await this.read(rule, since)
           if (this.stopped) return
-          if (!result.pending) cursor.at = now
+          // 空页只推进内存扫描位置，重启允许重扫；pending 保留原窗口。
+          if (!result.pending && now > cursor.at) {
+            changed ||= result.latest > cursor.at || result.active
+            cursor.at = now
+          }
+          changed ||= isFirst
           cursors[key] = cursor
           active ||= result.active
         }, ...threadJobs)
@@ -110,8 +132,9 @@ export class UserPollSource {
         }
       }
       await Promise.all([worker(), worker()])
-      if (!this.stopped && (raw || Object.keys(cursors).length)) {
-        await storage.set(STORAGE_KEYS.personalCursors, cursors)
+      if (!this.stopped) {
+        if (changed) await storage.set(STORAGE_KEYS.personalCursors, cursors)
+        this.cursors = cursors
       }
     } catch (err) {
       fail(err)
@@ -131,12 +154,14 @@ export class UserPollSource {
   private async read(rule: PersonalChatRule, since: number, session?: ThreadSession) {
     const { cli, accept, botOpenId, config, logDrop } = this.options
     const messages = await cli.list(rule, since, session?.threadId || session?.rootMessageId, logDrop)
+    let latest = 0
     let pending = false
     let active = false
     for (const message of messages) {
       if (this.stopped) break
       if (!this.validRow(message) || message.senderId !== config.ownerOpenId || message.senderType !== 'user' ||
           !message.createTime || message.createTime < since) continue
+      latest = Math.max(latest, message.createTime)
       if (session) {
         if (message.messageId === session.rootMessageId) continue
         if ((message.rootId && message.rootId !== session.rootMessageId) ||
@@ -165,6 +190,6 @@ export class UserPollSource {
       else if (decision.reason === 'pending') pending = true
       else if (decision.reason === 'invalid_route') logDrop?.(decision.reason)
     }
-    return { active, pending }
+    return { active, pending, latest }
   }
 }

@@ -151,6 +151,8 @@ export class MappingStore {
   readonly threads: ThreadSessions
   readonly messages: MessageState
   private tail = Promise.resolve()
+  private mappings?: Map<string, ChatMapping>
+  private recent?: RecentSession[]
 
   constructor(
     private readonly storage: JsonStorage,
@@ -160,13 +162,36 @@ export class MappingStore {
     this.messages = new MessageState(storage)
   }
 
-  async load(): Promise<Record<string, ChatMapping>> {
-    return normalizeMappings(await this.storage.get(this.key))
+  private async index() {
+    return this.mappings ??= new Map(Object.entries(normalizeMappings(await this.storage.get(this.key))))
   }
 
-  async get(feishuChatId: string): Promise<ChatMapping | null> {
-    const all = await this.load()
-    return all[feishuChatId] ?? null
+  // 同一持久化键只有一个写队列。切换身份时在队列内清空缓存，避免旧写操作覆盖新快照。
+  async reset() {
+    await Promise.all([
+      this.messages.reset(), this.threads.reset(),
+      this.enqueue(async () => {
+        this.mappings = undefined
+        this.recent = undefined
+      })
+    ])
+  }
+
+  async warm() {
+    await Promise.all([this.messages.warm(), this.threads.warm(), this.enqueue(() => this.index())])
+  }
+
+  load(): Promise<Record<string, ChatMapping>> {
+    return this.enqueue(async () => Object.fromEntries(
+      [...await this.index()].map(([key, value]) => [key, { ...value }])
+    ))
+  }
+
+  get(feishuChatId: string): Promise<ChatMapping | null> {
+    return this.enqueue(async () => {
+      const row = (await this.index()).get(feishuChatId)
+      return row ? { ...row } : null
+    })
   }
 
   set(
@@ -200,8 +225,12 @@ export class MappingStore {
     return this.write(feishuChatId, null).then(() => undefined)
   }
 
+  private async recentRows() {
+    return this.recent ??= normalizeRecent(await this.storage.get(STORAGE_KEYS.recentSessions))
+  }
+
   async listRecent(feishuChatId: string, botName?: string): Promise<RecentSession[]> {
-    const all = normalizeRecent(await this.storage.get(STORAGE_KEYS.recentSessions))
+    const all = await this.enqueue(() => this.recentRows())
     const targetBot = botName?.trim().toLowerCase()
     return all
       .filter(
@@ -209,13 +238,14 @@ export class MappingStore {
           row.feishuChatId === feishuChatId &&
           (!targetBot || row.botName.toLowerCase() === targetBot)
       )
+      .map(row => ({ ...row }))
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
   recordRecent(entry: RecentSession): Promise<boolean> {
     let retained = false
-    return this.enqueueWrite(async () => {
-      const all = normalizeRecent(await this.storage.get(STORAGE_KEYS.recentSessions))
+    return this.enqueue(async () => {
+      const all = await this.recentRows()
       const rest = all.filter(
         (row) =>
           !(
@@ -237,7 +267,9 @@ export class MappingStore {
           row.botName.toLowerCase() === entry.botName.toLowerCase() &&
           row.orcaChatId === entry.orcaChatId
       )
+      this.recent = undefined
       await this.storage.set(STORAGE_KEYS.recentSessions, kept)
+      this.recent = kept
     }).then(() => retained)
   }
 
@@ -270,7 +302,7 @@ export class MappingStore {
   }
 
   saveMeeting(session: MeetingSession): Promise<void> {
-    return this.enqueueWrite(async () => {
+    return this.enqueue(async () => {
       const all = normalizeMeetings(await this.storage.get(STORAGE_KEYS.meetingSessions))
       const rest = all.filter(
         (row) =>
@@ -293,7 +325,7 @@ export class MappingStore {
     guard?: () => boolean
   ): Promise<boolean> {
     let removed = false
-    return this.enqueueWrite(async () => {
+    return this.enqueue(async () => {
       if (guard && !guard()) return
       const all = normalizeMeetings(await this.storage.get(STORAGE_KEYS.meetingSessions))
       if (guard && !guard()) return
@@ -312,7 +344,7 @@ export class MappingStore {
   /** 按已确认结束的 meetingId 清理该作用域下所有 Bot 的陈旧会议问答绑定。 */
   removeMeetingById(feishuChatId: string, meetingId: string): Promise<boolean> {
     let removed = false
-    return this.enqueueWrite(async () => {
+    return this.enqueue(async () => {
       const all = normalizeMeetings(await this.storage.get(STORAGE_KEYS.meetingSessions))
       const next = all.filter((row) => {
         const match = row.feishuChatId === feishuChatId && row.meetingId === meetingId
@@ -323,21 +355,24 @@ export class MappingStore {
     }).then(() => removed)
   }
 
-  private enqueueWrite(fn: () => Promise<void>): Promise<void> {
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.tail.then(fn)
-    this.tail = run.catch(() => {})
+    this.tail = run.then(() => {}, () => {})
     return run
   }
 
   private write(key: string, value: ChatMapping | null, guard?: () => boolean): Promise<boolean> {
     let written = false
-    return this.enqueueWrite(async () => {
+    return this.enqueue(async () => {
       if (guard && !guard()) return
-      const all = await this.load()
+      const all = Object.fromEntries(await this.index())
       if (guard && !guard()) return
       if (value) all[key] = value
       else delete all[key]
-      await this.storage.set(this.key, prune(all))
+      const kept = prune(all)
+      this.mappings = undefined
+      await this.storage.set(this.key, kept)
+      this.mappings = new Map(Object.entries(kept))
       written = true
     }).then(() => written)
   }

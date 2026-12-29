@@ -10534,8 +10534,8 @@ var require_common = __commonJS({
         }
         return debug3;
       }
-      function extend(namespace, delimiter) {
-        const newDebug = createDebug3(this.namespace + (typeof delimiter === "undefined" ? ":" : delimiter) + namespace);
+      function extend(namespace, delimiter2) {
+        const newDebug = createDebug3(this.namespace + (typeof delimiter2 === "undefined" ? ":" : delimiter2) + namespace);
         newDebug.log = this.log;
         return newDebug;
       }
@@ -12428,14 +12428,14 @@ var require_axios = __commonJS({
         }
       });
     };
-    var toObjectSet = (arrayOrString, delimiter) => {
+    var toObjectSet = (arrayOrString, delimiter2) => {
       const obj = {};
       const define2 = (arr) => {
         arr.forEach((value) => {
           obj[value] = true;
         });
       };
-      isArray(arrayOrString) ? define2(arrayOrString) : define2(String(arrayOrString).split(delimiter));
+      isArray(arrayOrString) ? define2(arrayOrString) : define2(String(arrayOrString).split(delimiter2));
       return obj;
     };
     var noop2 = () => {
@@ -99241,7 +99241,7 @@ var require_crc = __commonJS({
 var require_parser = __commonJS({
   "node_modules/pngjs/lib/parser.js"(exports, module) {
     "use strict";
-    var constants = require_constants2();
+    var constants2 = require_constants2();
     var CrcCalculator = require_crc();
     var Parser = module.exports = function(options, dependencies) {
       this._options = options;
@@ -99252,12 +99252,12 @@ var require_parser = __commonJS({
       this._palette = [];
       this._colorType = 0;
       this._chunks = {};
-      this._chunks[constants.TYPE_IHDR] = this._handleIHDR.bind(this);
-      this._chunks[constants.TYPE_IEND] = this._handleIEND.bind(this);
-      this._chunks[constants.TYPE_IDAT] = this._handleIDAT.bind(this);
-      this._chunks[constants.TYPE_PLTE] = this._handlePLTE.bind(this);
-      this._chunks[constants.TYPE_tRNS] = this._handleTRNS.bind(this);
-      this._chunks[constants.TYPE_gAMA] = this._handleGAMA.bind(this);
+      this._chunks[constants2.TYPE_IHDR] = this._handleIHDR.bind(this);
+      this._chunks[constants2.TYPE_IEND] = this._handleIEND.bind(this);
+      this._chunks[constants2.TYPE_IDAT] = this._handleIDAT.bind(this);
+      this._chunks[constants2.TYPE_PLTE] = this._handlePLTE.bind(this);
+      this._chunks[constants2.TYPE_tRNS] = this._handleTRNS.bind(this);
+      this._chunks[constants2.TYPE_gAMA] = this._handleGAMA.bind(this);
       this.read = dependencies.read;
       this.error = dependencies.error;
       this.metadata = dependencies.metadata;
@@ -99272,10 +99272,10 @@ var require_parser = __commonJS({
       };
     };
     Parser.prototype.start = function() {
-      this.read(constants.PNG_SIGNATURE.length, this._parseSignature.bind(this));
+      this.read(constants2.PNG_SIGNATURE.length, this._parseSignature.bind(this));
     };
     Parser.prototype._parseSignature = function(data) {
-      let signature = constants.PNG_SIGNATURE;
+      let signature = constants2.PNG_SIGNATURE;
       for (let i = 0; i < signature.length; i++) {
         if (data[i] !== signature[i]) {
           this.error(new Error("Invalid file signature"));
@@ -99292,7 +99292,7 @@ var require_parser = __commonJS({
         name += String.fromCharCode(data[i]);
       }
       let ancillary = Boolean(data[4] & 32);
-      if (!this._hasIHDR && type !== constants.TYPE_IHDR) {
+      if (!this._hasIHDR && type !== constants2.TYPE_IHDR) {
         this.error(new Error("Expected IHDR on beggining"));
         return;
       }
@@ -99340,7 +99340,7 @@ var require_parser = __commonJS({
         this.error(new Error("Unsupported bit depth " + depth));
         return;
       }
-      if (!(colorType in constants.COLORTYPE_TO_BPP_MAP)) {
+      if (!(colorType in constants2.COLORTYPE_TO_BPP_MAP)) {
         this.error(new Error("Unsupported color type"));
         return;
       }
@@ -99357,16 +99357,16 @@ var require_parser = __commonJS({
         return;
       }
       this._colorType = colorType;
-      let bpp = constants.COLORTYPE_TO_BPP_MAP[this._colorType];
+      let bpp = constants2.COLORTYPE_TO_BPP_MAP[this._colorType];
       this._hasIHDR = true;
       this.metadata({
         width,
         height,
         depth,
         interlace: Boolean(interlace),
-        palette: Boolean(colorType & constants.COLORTYPE_PALETTE),
-        color: Boolean(colorType & constants.COLORTYPE_COLOR),
-        alpha: Boolean(colorType & constants.COLORTYPE_ALPHA),
+        palette: Boolean(colorType & constants2.COLORTYPE_PALETTE),
+        color: Boolean(colorType & constants2.COLORTYPE_COLOR),
+        alpha: Boolean(colorType & constants2.COLORTYPE_ALPHA),
         bpp,
         colorType
       });
@@ -99390,7 +99390,7 @@ var require_parser = __commonJS({
     };
     Parser.prototype._parseTRNS = function(data) {
       this._crc.write(data);
-      if (this._colorType === constants.COLORTYPE_PALETTE_COLOR) {
+      if (this._colorType === constants2.COLORTYPE_PALETTE_COLOR) {
         if (this._palette.length === 0) {
           this.error(new Error("Transparency chunk must be after palette"));
           return;
@@ -99404,10 +99404,10 @@ var require_parser = __commonJS({
         }
         this.palette(this._palette);
       }
-      if (this._colorType === constants.COLORTYPE_GRAYSCALE) {
+      if (this._colorType === constants2.COLORTYPE_GRAYSCALE) {
         this.transColor([data.readUInt16BE(0)]);
       }
-      if (this._colorType === constants.COLORTYPE_COLOR) {
+      if (this._colorType === constants2.COLORTYPE_COLOR) {
         this.transColor([
           data.readUInt16BE(0),
           data.readUInt16BE(2),
@@ -99421,7 +99421,7 @@ var require_parser = __commonJS({
     };
     Parser.prototype._parseGAMA = function(data) {
       this._crc.write(data);
-      this.gamma(data.readUInt32BE(0) / constants.GAMMA_DIVISION);
+      this.gamma(data.readUInt32BE(0) / constants2.GAMMA_DIVISION);
       this._handleChunkEnd();
     };
     Parser.prototype._handleIDAT = function(length) {
@@ -99433,7 +99433,7 @@ var require_parser = __commonJS({
     };
     Parser.prototype._parseIDAT = function(length, data) {
       this._crc.write(data);
-      if (this._colorType === constants.COLORTYPE_PALETTE_COLOR && this._palette.length === 0) {
+      if (this._colorType === constants2.COLORTYPE_PALETTE_COLOR && this._palette.length === 0) {
         throw new Error("Expected palette not found");
       }
       this.inflateData(data);
@@ -99917,9 +99917,9 @@ var require_parser_async = __commonJS({
 var require_bitpacker = __commonJS({
   "node_modules/pngjs/lib/bitpacker.js"(exports, module) {
     "use strict";
-    var constants = require_constants2();
+    var constants2 = require_constants2();
     module.exports = function(dataIn, width, height, options) {
-      let outHasAlpha = [constants.COLORTYPE_COLOR_ALPHA, constants.COLORTYPE_ALPHA].indexOf(
+      let outHasAlpha = [constants2.COLORTYPE_COLOR_ALPHA, constants2.COLORTYPE_ALPHA].indexOf(
         options.colorType
       ) !== -1;
       if (options.colorType === options.inputColorType) {
@@ -99939,11 +99939,11 @@ var require_bitpacker = __commonJS({
       }
       let data = options.bitDepth !== 16 ? dataIn : new Uint16Array(dataIn.buffer);
       let maxValue = 255;
-      let inBpp = constants.COLORTYPE_TO_BPP_MAP[options.inputColorType];
+      let inBpp = constants2.COLORTYPE_TO_BPP_MAP[options.inputColorType];
       if (inBpp === 4 && !options.inputHasAlpha) {
         inBpp = 3;
       }
-      let outBpp = constants.COLORTYPE_TO_BPP_MAP[options.colorType];
+      let outBpp = constants2.COLORTYPE_TO_BPP_MAP[options.colorType];
       if (options.bitDepth === 16) {
         maxValue = 65535;
         outBpp *= 2;
@@ -99967,24 +99967,24 @@ var require_bitpacker = __commonJS({
         let blue;
         let alpha = maxValue;
         switch (options.inputColorType) {
-          case constants.COLORTYPE_COLOR_ALPHA:
+          case constants2.COLORTYPE_COLOR_ALPHA:
             alpha = data[inIndex + 3];
             red = data[inIndex];
             green = data[inIndex + 1];
             blue = data[inIndex + 2];
             break;
-          case constants.COLORTYPE_COLOR:
+          case constants2.COLORTYPE_COLOR:
             red = data[inIndex];
             green = data[inIndex + 1];
             blue = data[inIndex + 2];
             break;
-          case constants.COLORTYPE_ALPHA:
+          case constants2.COLORTYPE_ALPHA:
             alpha = data[inIndex + 1];
             red = data[inIndex];
             green = red;
             blue = red;
             break;
-          case constants.COLORTYPE_GRAYSCALE:
+          case constants2.COLORTYPE_GRAYSCALE:
             red = data[inIndex];
             green = red;
             blue = red;
@@ -100017,8 +100017,8 @@ var require_bitpacker = __commonJS({
         for (let x = 0; x < width; x++) {
           let rgba = getRGBA(data, inIndex);
           switch (options.colorType) {
-            case constants.COLORTYPE_COLOR_ALPHA:
-            case constants.COLORTYPE_COLOR:
+            case constants2.COLORTYPE_COLOR_ALPHA:
+            case constants2.COLORTYPE_COLOR:
               if (options.bitDepth === 8) {
                 outData[outIndex] = rgba.red;
                 outData[outIndex + 1] = rgba.green;
@@ -100035,8 +100035,8 @@ var require_bitpacker = __commonJS({
                 }
               }
               break;
-            case constants.COLORTYPE_ALPHA:
-            case constants.COLORTYPE_GRAYSCALE: {
+            case constants2.COLORTYPE_ALPHA:
+            case constants2.COLORTYPE_GRAYSCALE: {
               let grayscale = (rgba.red + rgba.green + rgba.blue) / 3;
               if (options.bitDepth === 8) {
                 outData[outIndex] = grayscale;
@@ -100209,7 +100209,7 @@ var require_filter_pack = __commonJS({
 var require_packer = __commonJS({
   "node_modules/pngjs/lib/packer.js"(exports, module) {
     "use strict";
-    var constants = require_constants2();
+    var constants2 = require_constants2();
     var CrcStream = require_crc();
     var bitPacker = require_bitpacker();
     var filter = require_filter_pack();
@@ -100222,23 +100222,23 @@ var require_packer = __commonJS({
       options.inputHasAlpha = options.inputHasAlpha != null ? options.inputHasAlpha : true;
       options.deflateFactory = options.deflateFactory || zlib.createDeflate;
       options.bitDepth = options.bitDepth || 8;
-      options.colorType = typeof options.colorType === "number" ? options.colorType : constants.COLORTYPE_COLOR_ALPHA;
-      options.inputColorType = typeof options.inputColorType === "number" ? options.inputColorType : constants.COLORTYPE_COLOR_ALPHA;
+      options.colorType = typeof options.colorType === "number" ? options.colorType : constants2.COLORTYPE_COLOR_ALPHA;
+      options.inputColorType = typeof options.inputColorType === "number" ? options.inputColorType : constants2.COLORTYPE_COLOR_ALPHA;
       if ([
-        constants.COLORTYPE_GRAYSCALE,
-        constants.COLORTYPE_COLOR,
-        constants.COLORTYPE_COLOR_ALPHA,
-        constants.COLORTYPE_ALPHA
+        constants2.COLORTYPE_GRAYSCALE,
+        constants2.COLORTYPE_COLOR,
+        constants2.COLORTYPE_COLOR_ALPHA,
+        constants2.COLORTYPE_ALPHA
       ].indexOf(options.colorType) === -1) {
         throw new Error(
           "option color type:" + options.colorType + " is not supported at present"
         );
       }
       if ([
-        constants.COLORTYPE_GRAYSCALE,
-        constants.COLORTYPE_COLOR,
-        constants.COLORTYPE_COLOR_ALPHA,
-        constants.COLORTYPE_ALPHA
+        constants2.COLORTYPE_GRAYSCALE,
+        constants2.COLORTYPE_COLOR,
+        constants2.COLORTYPE_COLOR_ALPHA,
+        constants2.COLORTYPE_ALPHA
       ].indexOf(options.inputColorType) === -1) {
         throw new Error(
           "option input color type:" + options.inputColorType + " is not supported at present"
@@ -100262,7 +100262,7 @@ var require_packer = __commonJS({
     };
     Packer.prototype.filterData = function(data, width, height) {
       let packedData = bitPacker(data, width, height, this._options);
-      let bpp = constants.COLORTYPE_TO_BPP_MAP[this._options.colorType];
+      let bpp = constants2.COLORTYPE_TO_BPP_MAP[this._options.colorType];
       let filteredData = filter(packedData, width, height, this._options, bpp);
       return filteredData;
     };
@@ -100282,8 +100282,8 @@ var require_packer = __commonJS({
     };
     Packer.prototype.packGAMA = function(gamma) {
       let buf = Buffer.alloc(4);
-      buf.writeUInt32BE(Math.floor(gamma * constants.GAMMA_DIVISION), 0);
-      return this._packChunk(constants.TYPE_gAMA, buf);
+      buf.writeUInt32BE(Math.floor(gamma * constants2.GAMMA_DIVISION), 0);
+      return this._packChunk(constants2.TYPE_gAMA, buf);
     };
     Packer.prototype.packIHDR = function(width, height) {
       let buf = Buffer.alloc(13);
@@ -100294,13 +100294,13 @@ var require_packer = __commonJS({
       buf[10] = 0;
       buf[11] = 0;
       buf[12] = 0;
-      return this._packChunk(constants.TYPE_IHDR, buf);
+      return this._packChunk(constants2.TYPE_IHDR, buf);
     };
     Packer.prototype.packIDAT = function(data) {
-      return this._packChunk(constants.TYPE_IDAT, data);
+      return this._packChunk(constants2.TYPE_IDAT, data);
     };
     Packer.prototype.packIEND = function() {
-      return this._packChunk(constants.TYPE_IEND, null);
+      return this._packChunk(constants2.TYPE_IEND, null);
     };
   }
 });
@@ -100311,7 +100311,7 @@ var require_packer_async = __commonJS({
     "use strict";
     var util = __require("util");
     var Stream = __require("stream");
-    var constants = require_constants2();
+    var constants2 = require_constants2();
     var Packer = require_packer();
     var PackerAsync = module.exports = function(opt) {
       Stream.call(this);
@@ -100322,7 +100322,7 @@ var require_packer_async = __commonJS({
     };
     util.inherits(PackerAsync, Stream);
     PackerAsync.prototype.pack = function(data, width, height, gamma) {
-      this.emit("data", Buffer.from(constants.PNG_SIGNATURE));
+      this.emit("data", Buffer.from(constants2.PNG_SIGNATURE));
       this.emit("data", this._packer.packIHDR(width, height));
       if (gamma) {
         this.emit("data", this._packer.packGAMA(gamma));
@@ -100646,7 +100646,7 @@ var require_packer_sync = __commonJS({
     if (!zlib.deflateSync) {
       hasSyncZlib = false;
     }
-    var constants = require_constants2();
+    var constants2 = require_constants2();
     var Packer = require_packer();
     module.exports = function(metaData, opt) {
       if (!hasSyncZlib) {
@@ -100657,7 +100657,7 @@ var require_packer_sync = __commonJS({
       let options = opt || {};
       let packer = new Packer(options);
       let chunks = [];
-      chunks.push(Buffer.from(constants.PNG_SIGNATURE));
+      chunks.push(Buffer.from(constants2.PNG_SIGNATURE));
       chunks.push(packer.packIHDR(metaData.width, metaData.height));
       if (metaData.gamma) {
         chunks.push(packer.packGAMA(metaData.gamma));
@@ -107151,8 +107151,8 @@ ${lines.join("\n")}
       */
       async getChatMembers(chatId, opts) {
         if (!opts?.force) {
-          const cached = this.chatMemberCache.getMembers(chatId);
-          if (cached) return cached;
+          const cached2 = this.chatMemberCache.getMembers(chatId);
+          if (cached2) return cached2;
         }
         const members = await this.fetchChatMembers(chatId, opts);
         this.chatMemberCache.setMembers(chatId, members, "api");
@@ -107208,8 +107208,8 @@ ${lines.join("\n")}
       */
       async getChatBots(chatId, opts) {
         if (!opts?.force) {
-          const cached = this.chatMemberCache.getBots(chatId);
-          if (cached) return cached;
+          const cached2 = this.chatMemberCache.getBots(chatId);
+          if (cached2) return cached2;
         }
         const bots = await this.fetchChatBots(chatId);
         this.chatMemberCache.setBots(chatId, bots);
@@ -107606,6 +107606,8 @@ function fromChannel(message, chatName) {
 
 // src/lark-cli.ts
 import { execFile } from "node:child_process";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { delimiter, dirname, join, sep } from "node:path";
 function decodeCli(output, failed) {
   let result;
   try {
@@ -107632,13 +107634,45 @@ function decodeCli(output, failed) {
   }
   throw new Error("lark-cli \u8C03\u7528\u5931\u8D25" + (Number.isInteger(e?.code) ? " (" + e.code + ")" : ""));
 }
+function resolveLarkCli(path2) {
+  if (!path2 || process.platform === "win32") return "lark-cli";
+  for (const dir of path2.split(delimiter)) {
+    const entry = join(dir, "lark-cli");
+    let shim;
+    try {
+      accessSync(entry, constants.X_OK);
+      if (!statSync(entry).isFile()) continue;
+      shim = realpathSync(entry);
+    } catch {
+      continue;
+    }
+    if (!shim.endsWith(sep + join("@larksuite", "cli", "scripts", "run.js"))) break;
+    const native = join(dirname(dirname(shim)), "bin", "lark-cli");
+    try {
+      accessSync(native, constants.X_OK);
+      if (statSync(native).isFile()) return native;
+    } catch {
+    }
+    break;
+  }
+  return "lark-cli";
+}
+var cached;
 var execute = (args, stdin) => new Promise((resolve, reject) => {
-  const child = execFile("lark-cli", args, {
+  const path2 = process.env.PATH ?? "";
+  if (cached?.path !== path2) cached = { path: path2, command: resolveLarkCli(path2) };
+  const command = cached.command;
+  const child = execFile(command, args, {
     timeout: 2e4,
     maxBuffer: 8 * 1024 * 1024,
     env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: "1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER: "1" },
     windowsHide: true
   }, (error, stdout, stderr) => {
+    if (command !== "lark-cli" && (error?.code === "ENOENT" || error?.code === "EACCES" || error?.code === "ENOEXEC")) {
+      cached = { path: path2, command: "lark-cli" };
+      resolve(execute(args, stdin));
+      return;
+    }
     try {
       if (error?.code === "ENOENT") throw new Error("\u672A\u627E\u5230 lark-cli\uFF0C\u8BF7\u68C0\u67E5 PATH");
       resolve(decodeCli(error ? stderr.trim() || stdout : stdout, !!error));
@@ -108111,54 +108145,133 @@ var OwnerConflictError = class extends Error {
 function threadKey(s) {
   return JSON.stringify([s.appId, s.chatId, s.rootMessageId]);
 }
+function threadIdKey(appId, chatId, threadId) {
+  return JSON.stringify([appId, chatId, threadId]);
+}
 var ThreadSessions = class {
   constructor(storage) {
     this.storage = storage;
   }
   storage;
-  async all() {
-    const rows = await this.storage.get(STORAGE_KEYS.threadSessions);
-    if (!Array.isArray(rows)) return [];
-    return rows.filter((s) => typeof s?.appId === "string" && typeof s.botName === "string" && validRouteId(s.rootMessageId) && typeof s.chatId === "string" && s.chatId && typeof s.ownerId === "string" && s.ownerId && typeof s.personal === "boolean" && (s.threadId === void 0 || validRouteId(s.threadId)) && (s.orcaChatId === null || typeof s.orcaChatId === "string") && Number.isFinite(s.createdAt) && Number.isFinite(s.lastActiveAt) && ["user", "bot", "owner-dm"].includes(s.replyAs) && ["active", "paused"].includes(s.status));
-  }
-  async find(appId, chatId, root, threadId) {
-    const rows = (await this.all()).filter((s) => s.appId === appId && s.chatId === chatId);
-    const byThread = threadId && rows.find((s) => s.threadId === threadId);
-    const byRoot = rows.find((s) => s.rootMessageId === root);
-    if (byThread && root && byThread.rootMessageId !== root || byRoot?.threadId && threadId && byRoot.threadId !== threadId) {
-      throw new RouteConflictError("\u67E5\u8BE2\u65F6\u8BDD\u9898\u4E0E\u6839\u6D88\u606F\u7ED1\u5B9A\u51B2\u7A81\uFF0C\u5DF2\u62D2\u7EDD\u5904\u7406");
-    }
-    return byThread || byRoot;
-  }
+  roots = /* @__PURE__ */ new Map();
+  threads = /* @__PURE__ */ new Map();
   tail = Promise.resolve();
-  // 仅合并本次变动的字段，避免并行回执覆盖 /new 或熔断状态。
-  save(session, patch = {}) {
-    const run = this.tail.then(async () => {
-      const rows = await this.all();
-      const key = threadKey(session);
-      const current = rows.find((row) => threadKey(row) === key);
-      if (current && current.ownerId !== session.ownerId) {
-        throw new OwnerConflictError("\u8BDD\u9898\u5DF2\u7531\u5176\u4ED6\u53D1\u9001\u8005\u7ED1\u5B9A");
-      }
-      if (current?.threadId && patch.threadId && current.threadId !== patch.threadId) {
-        throw new RouteConflictError("\u4FDD\u5B58\u65F6\u8BDD\u9898\u4E0E\u6839\u6D88\u606F\u7ED1\u5B9A\u51B2\u7A81\uFF0C\u5DF2\u62D2\u7EDD\u5904\u7406");
-      }
-      const updated = { ...current ?? session, ...patch };
-      const rest = rows.filter((row) => threadKey(row) !== key);
-      if (updated.threadId && rest.some((row) => row.appId === updated.appId && row.chatId === updated.chatId && row.threadId === updated.threadId)) {
-        throw new RouteConflictError("\u4FDD\u5B58\u65F6\u8BDD\u9898\u5DF2\u6709\u5176\u4ED6\u7ED1\u5B9A");
-      }
-      await this.storage.set(STORAGE_KEYS.threadSessions, [updated, ...rest].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 500));
-      return updated;
-    });
+  loaded = false;
+  dirty = false;
+  timer;
+  enqueue(work) {
+    const run = this.tail.then(work);
     this.tail = run.then(() => {
     }, () => {
     });
     return run;
   }
+  index(s) {
+    const key = threadKey(s);
+    this.roots.delete(key);
+    this.roots.set(key, s);
+    if (s.threadId) this.threads.set(threadIdKey(s.appId, s.chatId, s.threadId), s);
+  }
+  async load() {
+    if (this.loaded) return;
+    const rows = await this.storage.get(STORAGE_KEYS.threadSessions);
+    const valid = !Array.isArray(rows) ? [] : rows.filter((s) => typeof s?.appId === "string" && typeof s.botName === "string" && validRouteId(s.rootMessageId) && typeof s.chatId === "string" && s.chatId && typeof s.ownerId === "string" && s.ownerId && typeof s.personal === "boolean" && (s.threadId === void 0 || validRouteId(s.threadId)) && (s.orcaChatId === null || typeof s.orcaChatId === "string") && Number.isFinite(s.createdAt) && Number.isFinite(s.lastActiveAt) && ["user", "bot", "owner-dm"].includes(s.replyAs) && ["active", "paused"].includes(s.status));
+    for (const s of valid.reverse()) this.index({ ...s });
+    this.loaded = true;
+  }
+  snapshot() {
+    return [...this.roots.values()].reverse().sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+  }
+  warm() {
+    return this.enqueue(() => this.load());
+  }
+  all() {
+    return this.enqueue(async () => {
+      await this.load();
+      return this.snapshot().map((s) => ({ ...s }));
+    });
+  }
+  find(appId, chatId, root, threadId) {
+    return this.enqueue(async () => {
+      await this.load();
+      const byThread = threadId && this.threads.get(threadIdKey(appId, chatId, threadId));
+      const byRoot = root ? this.roots.get(threadKey({ appId, chatId, rootMessageId: root })) : void 0;
+      if (byThread && root && byThread.rootMessageId !== root || byRoot?.threadId && threadId && byRoot.threadId !== threadId) {
+        throw new RouteConflictError("\u67E5\u8BE2\u65F6\u8BDD\u9898\u4E0E\u6839\u6D88\u606F\u7ED1\u5B9A\u51B2\u7A81\uFF0C\u5DF2\u62D2\u7EDD\u5904\u7406");
+      }
+      const row = byThread || byRoot;
+      return row && { ...row };
+    });
+  }
+  invalidate() {
+    this.roots.clear();
+    this.threads.clear();
+    this.loaded = false;
+    this.dirty = false;
+  }
+  async persist(binding = false) {
+    clearTimeout(this.timer);
+    this.timer = void 0;
+    if (!this.dirty) return;
+    const rows = this.snapshot();
+    try {
+      await this.storage.set(STORAGE_KEYS.threadSessions, rows.slice(0, 500));
+    } catch (error) {
+      if (binding) this.invalidate();
+      throw error;
+    }
+    for (const s of rows.slice(500)) {
+      this.roots.delete(threadKey(s));
+      if (s.threadId) this.threads.delete(threadIdKey(s.appId, s.chatId, s.threadId));
+    }
+    this.dirty = false;
+  }
+  flush() {
+    return this.enqueue(() => this.persist());
+  }
+  reset() {
+    return this.enqueue(async () => {
+      try {
+        await this.persist();
+      } finally {
+        this.invalidate();
+      }
+    });
+  }
+  // 仅允许修改回执、活跃度和状态，绑定的根、发送者与回复身份不可通过 patch 改写。
+  save(session, patch = {}) {
+    return this.enqueue(async () => {
+      await this.load();
+      const key = threadKey(session);
+      const current = this.roots.get(key);
+      if (current && current.ownerId !== session.ownerId) {
+        throw new OwnerConflictError("\u8BDD\u9898\u5DF2\u7531\u5176\u4ED6\u53D1\u9001\u8005\u7ED1\u5B9A");
+      }
+      const updated = { ...current ?? session, ...patch };
+      if (current?.threadId && updated.threadId !== current.threadId) {
+        throw new RouteConflictError("\u4FDD\u5B58\u65F6\u8BDD\u9898\u4E0E\u6839\u6D88\u606F\u7ED1\u5B9A\u51B2\u7A81\uFF0C\u5DF2\u62D2\u7EDD\u5904\u7406");
+      }
+      if (updated.threadId) {
+        const bound = this.threads.get(threadIdKey(updated.appId, updated.chatId, updated.threadId));
+        if (bound && threadKey(bound) !== key) throw new RouteConflictError("\u4FDD\u5B58\u65F6\u8BDD\u9898\u5DF2\u6709\u5176\u4ED6\u7ED1\u5B9A");
+      }
+      const touch = current && current.threadId === updated.threadId && current.orcaChatId === updated.orcaChatId && current.status === updated.status;
+      if (touch && current.lastActiveAt === updated.lastActiveAt) return { ...current };
+      this.index(updated);
+      this.dirty = true;
+      if (touch) {
+        this.timer ??= setTimeout(() => void this.flush().catch(() => {
+        }), 1e3).unref();
+      } else {
+        await this.persist(true);
+      }
+      return { ...updated };
+    });
+  }
 };
 
 // src/user-poller.ts
+var OVERLAP_MS = 9e4;
 var UserPollSource = class {
   constructor(options) {
     this.options = options;
@@ -108168,6 +108281,8 @@ var UserPollSource = class {
   started = false;
   stopped = false;
   timer;
+  cursors;
+  threadReads = /* @__PURE__ */ new Map();
   idle = 0;
   backoff = 0;
   now;
@@ -108195,12 +108310,15 @@ var UserPollSource = class {
     };
     try {
       const now = this.now();
-      const raw = await storage.get(STORAGE_KEYS.personalCursors);
+      const raw = this.cursors ?? await storage.get(STORAGE_KEYS.personalCursors);
+      let changed = false;
       if (this.stopped) return interval;
       const cursors = {};
       const jobs = [];
-      const recent = (await threads.all()).filter((s) => s.appId === config.appId && s.ownerId === config.ownerOpenId && s.replyAs !== "owner-dm" && !!s.threadId && s.lastActiveAt >= now - 864e5 && config.personalChats.some((r) => r.chatId === s.chatId && (!s.personal || r.replyAs === s.replyAs))).sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 20);
+      const recent = (await threads.all()).filter((s) => s.appId === config.appId && s.ownerId === config.ownerOpenId && s.replyAs !== "owner-dm" && !!s.threadId && s.lastActiveAt >= now - 864e5 && config.personalChats.some((r) => r.chatId === s.chatId && (!s.personal || r.replyAs === s.replyAs))).slice(0, 20);
       if (this.stopped) return interval;
+      const eligible = new Set(recent.map(threadKey));
+      for (const key of this.threadReads.keys()) if (!eligible.has(key)) this.threadReads.delete(key);
       for (const rule of config.personalChats) {
         const key = JSON.stringify([config.appId, config.ownerOpenId, rule.chatId, rule.chatType]);
         const saved = raw?.[key];
@@ -108208,9 +108326,16 @@ var UserPollSource = class {
         const cursor = isFirst ? { start: now, at: now } : { ...saved };
         if (!isFirst) cursors[key] = cursor;
         const floor = Math.max(cursor.start, now - 3e5);
-        const since = Math.max(floor, cursor.at - 9e4);
+        const since = Math.max(floor, cursor.at - OVERLAP_MS);
         const threadJobs = recent.filter((s) => s.chatId === rule.chatId).map((session) => async () => {
-          const result = await this.read(rule, Math.max(floor, session.createdAt), session);
+          const id = threadKey(session);
+          const last = this.threadReads.get(id);
+          const age = now - session.lastActiveAt;
+          const gap = age < 3e5 ? 0 : age < 36e5 ? 3e4 : 12e4;
+          if (last !== void 0 && now - last < gap) return;
+          const result = await this.read(rule, Math.max(floor, session.createdAt, (last ?? 0) - OVERLAP_MS), session);
+          if (!result.pending) this.threadReads.set(id, now);
+          else this.threadReads.delete(id);
           active ||= result.active;
         });
         if (isFirst && this.options.seed) {
@@ -108221,6 +108346,7 @@ var UserPollSource = class {
             await seed(initial.filter((m) => this.validRow(m) && (m.minuteStart ?? m.createTime ?? Infinity) <= now).map((m) => m.messageId));
             if (this.stopped) return;
             cursors[key] = cursor;
+            changed = true;
             jobs.push(...threadJobs);
           });
           continue;
@@ -108228,7 +108354,11 @@ var UserPollSource = class {
         jobs.push(async () => {
           const result = await this.read(rule, since);
           if (this.stopped) return;
-          if (!result.pending) cursor.at = now;
+          if (!result.pending && now > cursor.at) {
+            changed ||= result.latest > cursor.at || result.active;
+            cursor.at = now;
+          }
+          changed ||= isFirst;
           cursors[key] = cursor;
           active ||= result.active;
         }, ...threadJobs);
@@ -108245,8 +108375,9 @@ var UserPollSource = class {
         }
       };
       await Promise.all([worker(), worker()]);
-      if (!this.stopped && (raw || Object.keys(cursors).length)) {
-        await storage.set(STORAGE_KEYS.personalCursors, cursors);
+      if (!this.stopped) {
+        if (changed) await storage.set(STORAGE_KEYS.personalCursors, cursors);
+        this.cursors = cursors;
       }
     } catch (err) {
       fail(err);
@@ -108264,11 +108395,13 @@ var UserPollSource = class {
   async read(rule, since, session) {
     const { cli, accept, botOpenId, config, logDrop } = this.options;
     const messages = await cli.list(rule, since, session?.threadId || session?.rootMessageId, logDrop);
+    let latest = 0;
     let pending = false;
     let active = false;
     for (const message of messages) {
       if (this.stopped) break;
       if (!this.validRow(message) || message.senderId !== config.ownerOpenId || message.senderType !== "user" || !message.createTime || message.createTime < since) continue;
+      latest = Math.max(latest, message.createTime);
       if (session) {
         if (message.messageId === session.rootMessageId) continue;
         if (message.rootId && message.rootId !== session.rootMessageId || message.threadId && session.threadId && message.threadId !== session.threadId) {
@@ -108295,7 +108428,7 @@ var UserPollSource = class {
       else if (decision.reason === "pending") pending = true;
       else if (decision.reason === "invalid_route") logDrop?.(decision.reason);
     }
-    return { active, pending };
+    return { active, pending, latest };
   }
 };
 
@@ -108662,7 +108795,7 @@ import { execFile as execFile2, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname as dirname2, join as join2 } from "node:path";
 import { randomUUID } from "node:crypto";
 var OrcaCliError = class extends Error {
   constructor(code, message) {
@@ -108677,13 +108810,13 @@ function normalizePath(path2) {
 }
 function bundledCliBesideApp(execPath, exists) {
   if (basename(execPath).toLowerCase() !== "orca.exe") return null;
-  const candidate = join(dirname(execPath), "resources", "bin", "orca.exe");
+  const candidate = join2(dirname2(execPath), "resources", "bin", "orca.exe");
   return exists(candidate) ? candidate : null;
 }
 function cliFromWindowsCandidate(candidate, exists) {
   if (basename(candidate).toLowerCase() !== "orca.exe") return candidate;
   if (normalizePath(candidate).endsWith("/resources/bin/orca.exe")) return candidate;
-  const bundled = join(dirname(candidate), "resources", "bin", "orca.exe");
+  const bundled = join2(dirname2(candidate), "resources", "bin", "orca.exe");
   return exists(bundled) ? bundled : candidate;
 }
 function defaultWhich(name) {
@@ -108729,7 +108862,7 @@ function resolveOrcaCommand(options = {}) {
   }
   if (platform === "win32") {
     const localAppData = env.LOCALAPPDATA ?? "";
-    const fallback = localAppData ? join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe") : "";
+    const fallback = localAppData ? join2(localAppData, "Programs", "orca", "resources", "bin", "orca.exe") : "";
     if (fallback && exists(fallback)) return { command: fallback, kind: "exe" };
   }
   throw new OrcaCliError(
@@ -108864,7 +108997,10 @@ var OrcaCli = class {
       "--json"
     ]);
     const record = result && typeof result === "object" ? result : {};
-    const entries = asArray(record.entries);
+    if (!Array.isArray(record.entries)) {
+      throw new OrcaCliError("cli_bad_output", "orca agent read \u8FD4\u56DE\u7684\u4F1A\u8BDD\u8BB0\u5F55\u683C\u5F0F\u5F02\u5E38\u3002");
+    }
+    const entries = record.entries;
     return {
       text: newestAssistantText(entries),
       state: typeof record.state === "string" ? record.state : null,
@@ -108874,7 +109010,7 @@ var OrcaCli = class {
   }
   async sendHandoff(options) {
     if (!options.bot.trim()) throw new OrcaCliError("invalid_bot", "\u672A\u9009\u62E9 Orca Bot\u3002");
-    const bodyFile = join(
+    const bodyFile = join2(
       tmpdir(),
       `orca-feishu-bridge-personal-${process.pid}-${randomUUID()}.txt`
     );
@@ -109875,7 +110011,7 @@ var ProgressCards = class {
 import { existsSync as existsSync2 } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 var DB_NAMES = ["agent-session-domain.db", "agent-session-journal.db"];
 var REQUIRED_COLUMNS = [
   "session_id",
@@ -109979,6 +110115,7 @@ var JournalProgressReader = class {
   queryStmt = null;
   disabled = false;
   hasSubagentColumn = false;
+  hasItemId = false;
   loggedMissing = false;
   loggedUnavailable = false;
   constructor(options = {}) {
@@ -109989,15 +110126,25 @@ var JournalProgressReader = class {
     this.maxSteps = positiveInt(options.maxSteps, DEFAULTS2.maxSteps);
   }
   /** The current turn's thinking and rich tool steps; null when unavailable. */
-  read(sessionId) {
+  read(sessionId, cursor = {}) {
     if (this.disabled) return null;
     const id = typeof sessionId === "string" ? sessionId.trim() : "";
     if (!id) return null;
     const db = this.open();
     if (!db) return null;
+    let previous = cursor.sessionId === id ? cursor.rows ?? [] : [];
+    const running = previous.find((r) => r.step?.state === "running" || r.step?.state === "pending");
+    const checkpoint = running ?? previous.at(-1);
+    if (!checkpoint?.itemId) previous = [];
+    const from = checkpoint?.itemId ? checkpoint.ordinal : Number.MIN_SAFE_INTEGER;
     let rows;
     try {
-      rows = this.query(db, id);
+      rows = this.query(db, id, from);
+      const anchor = asRecord(rows.at(-1));
+      if (previous.length && checkpoint && rows.length < this.maxRows && (anchor?.ordinal !== from || anchor.item_id !== checkpoint.itemId || asString3(anchor.payload_json).length < checkpoint.payloadLength)) {
+        previous = [];
+        rows = this.query(db, id, Number.MIN_SAFE_INTEGER);
+      }
     } catch {
       this.closeDatabase();
       const reopened = this.open();
@@ -110006,13 +110153,15 @@ var JournalProgressReader = class {
         return null;
       }
       try {
-        rows = this.query(reopened, id);
+        previous = [];
+        rows = this.query(reopened, id, Number.MIN_SAFE_INTEGER);
       } catch {
         this.disable("\u8BFB\u53D6\u804A\u5929\u65E5\u5FD7\u5931\u8D25\uFF0C\u8FDB\u5EA6\u5361\u7247\u9000\u56DE\u5DE5\u5177\u540D\u3002");
         return null;
       }
     }
-    return this.mapRows(rows);
+    cursor.sessionId = id;
+    return this.mapRows(rows, previous, cursor);
   }
   close() {
     this.closeDatabase();
@@ -110042,6 +110191,7 @@ var JournalProgressReader = class {
         return null;
       }
       this.hasSubagentColumn = columns.has("subagent_row");
+      this.hasItemId = columns.has("item_id");
       this.db = db;
       return db;
     } catch {
@@ -110049,30 +110199,36 @@ var JournalProgressReader = class {
       return null;
     }
   }
-  query(db, sessionId) {
+  query(db, sessionId, from) {
     if (!this.queryStmt) {
       const subagent = this.hasSubagentColumn ? " AND subagent_row = 0" : "";
-      const sql = `SELECT ordinal, kind, message_role, payload_json
+      const sql = `SELECT ordinal, ${this.hasItemId ? "item_id," : ""} kind, message_role, payload_json
         FROM journal_items
-        WHERE session_id = ? AND root = 1 AND hidden = 0${subagent}
+        WHERE session_id = ? AND ordinal >= ? AND root = 1 AND hidden = 0${subagent}
         ORDER BY ordinal DESC LIMIT ?`;
       this.queryStmt = db.prepare(sql);
     }
-    const rows = this.queryStmt.all(sessionId, this.maxRows);
+    const rows = this.queryStmt.all(sessionId, from, this.maxRows);
     return Array.isArray(rows) ? rows : [];
   }
-  mapRows(rowsDesc) {
-    const turnBodies = [];
+  mapRows(rowsDesc, previous, cursor) {
+    const delta = [];
+    let boundary = false;
     for (const row of rowsDesc) {
       const record = asRecord(row);
-      const body = record ? parseBody(record.payload_json) : null;
-      if (body && body.kind === "message" && body.role === "user") break;
-      if (body) turnBodies.push(body);
-    }
-    const steps = [];
-    let thinking;
-    for (let index = turnBodies.length - 1; index >= 0; index -= 1) {
-      const body = turnBodies[index];
+      if (!record || typeof record.ordinal !== "number") continue;
+      const summary = {
+        ordinal: record.ordinal,
+        itemId: asString3(record.item_id),
+        payloadLength: asString3(record.payload_json).length
+      };
+      delta.push(summary);
+      const body = parseBody(record.payload_json);
+      if (record.kind === "message" && record.message_role === "user" || body?.kind === "message" && body.role === "user") {
+        boundary = true;
+        break;
+      }
+      if (!body) continue;
       if (body.kind === "tool-call") {
         const name = sanitizeCliText(asString3(body.name), 60) || "\u5DE5\u5177";
         const state = asString3(body.state) || void 0;
@@ -110082,13 +110238,22 @@ var JournalProgressReader = class {
         if (state) step.state = state;
         if (detail) step.detail = detail;
         if (output) step.output = output;
-        steps.push(step);
+        summary.step = step;
       } else if (body.kind === "message" && body.role === "reasoning") {
         const text = sanitizeCliText(blockText(body.blocks), DEFAULTS2.thinkingLength);
-        if (text) thinking = text;
+        if (text) summary.thinking = text;
       }
     }
-    const trimmed = this.maxSteps > 0 ? steps.slice(-this.maxSteps) : [];
+    const oldest = delta.at(-1)?.ordinal;
+    const kept = boundary || oldest === void 0 ? [] : previous.filter((row) => row.ordinal < oldest);
+    cursor.rows = kept.concat(delta.reverse()).slice(-this.maxRows);
+    const steps = [];
+    let thinking;
+    for (const summary of cursor.rows) {
+      if (summary.step) steps.push({ ...summary.step });
+      if (summary.thinking) thinking = summary.thinking;
+    }
+    const trimmed = steps.slice(-this.maxSteps);
     for (let index = 0; index < trimmed.length - 1; index += 1) {
       delete trimmed[index].output;
     }
@@ -110101,7 +110266,7 @@ var JournalProgressReader = class {
     }
     for (const dir of this.candidateDirs()) {
       for (const name of DB_NAMES) {
-        const candidate = join2(dir, name);
+        const candidate = join3(dir, name);
         if (existsSync2(candidate)) return candidate;
       }
     }
@@ -110116,12 +110281,12 @@ var JournalProgressReader = class {
     push(this.userDataPath);
     push(process.env.ORCA_USER_DATA_PATH);
     if (process.platform === "win32") {
-      push(process.env.APPDATA ? join2(process.env.APPDATA, "orca") : void 0);
+      push(process.env.APPDATA ? join3(process.env.APPDATA, "orca") : void 0);
     } else if (process.platform === "darwin") {
-      push(join2(homedir(), "Library", "Application Support", "orca"));
+      push(join3(homedir(), "Library", "Application Support", "orca"));
     } else {
       const configHome = process.env.XDG_CONFIG_HOME?.trim();
-      push(join2(configHome || join2(homedir(), ".config"), "orca"));
+      push(join3(configHome || join3(homedir(), ".config"), "orca"));
     }
     return dirs;
   }
@@ -111271,19 +111436,19 @@ ${footer}`;
       const parts = [];
       let usedDocs = docsPrefix.length;
       for (const doc of sharedDocs.slice(0, 4)) {
-        const sep = parts.length > 0 ? "\uFF1B" : "";
+        const sep2 = parts.length > 0 ? "\uFF1B" : "";
         const fullItem = `${doc.title}${doc.url ? ` ${doc.url}` : ""}`;
-        const remainForDoc = docsBudget - usedDocs - sep.length;
+        const remainForDoc = docsBudget - usedDocs - sep2.length;
         if (remainForDoc <= 6) {
           truncated = true;
           break;
         }
         if (fullItem.length <= remainForDoc) {
           parts.push(fullItem);
-          usedDocs += sep.length + fullItem.length;
+          usedDocs += sep2.length + fullItem.length;
         } else if (doc.title.length <= remainForDoc) {
           parts.push(doc.title);
-          usedDocs += sep.length + doc.title.length;
+          usedDocs += sep2.length + doc.title.length;
           truncated = true;
         } else if (parts.length === 0) {
           parts.push(`${doc.title.slice(0, remainForDoc - 1)}\u2026`);
@@ -111370,7 +111535,6 @@ ${footer}`;
 // src/bridge.ts
 var REACTION_FALLBACKS = ["OnIt", "EYES", "THUMBSUP"];
 var DEFAULTS3 = {
-  pollIntervalMs: 2e3,
   newChatTimeoutMs: 1e4,
   newChatPollMs: 400,
   chunkLimit: 4e3,
@@ -111517,7 +111681,7 @@ var Bridge = class {
     this.log = deps.log;
     this.onRefused = deps.onRefused;
     this.dedup = deps.dedup ?? new Deduper();
-    this.pollIntervalMs = deps.options?.pollIntervalMs ?? DEFAULTS3.pollIntervalMs;
+    this.pollIntervalMs = deps.options?.pollIntervalMs;
     this.replyTimeoutOverrideMs = deps.options?.replyTimeoutMs;
     this.newChatTimeoutMs = deps.options?.newChatTimeoutMs ?? DEFAULTS3.newChatTimeoutMs;
     this.newChatPollMs = deps.options?.newChatPollMs ?? DEFAULTS3.newChatPollMs;
@@ -111554,6 +111718,7 @@ var Bridge = class {
     const fromPoller = message.source === "user";
     const rule = config.personalChats.find((r) => r.chatId === message.chatId && r.chatType === message.chatType);
     const bound = message.rootId || message.threadId ? await this.mappings.threads.find(config.appId, message.chatId, message.rootId, message.threadId) : void 0;
+    if (this.stopped) return { allowed: false, reason: "stale" };
     if (bound && (bound.ownerId !== message.senderId || !this.authorized(message, bound))) {
       return { allowed: false, reason: "not_owner" };
     }
@@ -111642,7 +111807,7 @@ var Bridge = class {
     } finally {
       if (reserved) {
         try {
-          await this.mappings.messages.rollback(message.messageId, key);
+          await this.mappings.messages.rollback([{ id: message.messageId, key }]);
         } catch (error) {
           this.log("\u64A4\u9500\u6D88\u606F\u5360\u7528\u5931\u8D25\uFF1A" + describeError2(error));
         }
@@ -111679,10 +111844,12 @@ var Bridge = class {
     await this.noticeDrop(message, config, NOTIFY.senderRateLimited);
     return { allowed: false, reason: "rate_limited" };
   }
-  stop() {
+  async stop() {
     this.stopped = true;
     this.mappings.messages.clearRetries();
+    const discarded = [];
     for (const [key, queue] of this.queues) {
+      for (const { item } of queue.items) discarded.push({ id: item.messageId, key: item.session ? key : "" });
       queue.items.length = 0;
       if (!queue.running) this.queues.delete(key);
     }
@@ -111700,6 +111867,10 @@ var Bridge = class {
       }
     }
     this.settleIdle();
+    await Promise.all([
+      this.mappings.messages.rollback(discarded).catch((error) => this.log("\u64A4\u9500\u961F\u5217\u5360\u7528\u5931\u8D25\uFF1A" + describeError2(error))),
+      this.mappings.threads.flush().catch((error) => this.log("\u4FDD\u5B58\u8BDD\u9898\u6D3B\u8DC3\u65F6\u95F4\u5931\u8D25\uFF1A" + describeError2(error)))
+    ]);
   }
   /** Resolves when every queue has drained. */
   whenIdle() {
@@ -111816,7 +111987,7 @@ var Bridge = class {
     if (item.session) {
       const s = item.session;
       item.session = await this.mappings.threads.find(s.appId, s.chatId, s.rootMessageId) ?? s;
-      if (!this.authorized(item)) return;
+      if (this.stopped || !this.authorized(item)) return;
     }
     const primaryBot = config.botName.trim();
     const route = resolveRoute(item.content ?? "", primaryBot, config.routableBots);
@@ -111961,17 +112132,18 @@ var Bridge = class {
       );
       return;
     }
-    const reaction = await this.beginReaction(item, config);
+    const finishReaction = this.startReaction(item, config);
     try {
-      await this.runTurn(item, bot, primaryBot, requestText, config);
+      await this.runTurn(item, bot, primaryBot, requestText, config, finishReaction);
     } finally {
-      await this.endReaction(item, reaction);
+      await finishReaction();
     }
   }
   /** One handoff turn: mapping, reference expansion, handoff, wait, forward. */
-  async runTurn(item, bot, primaryBot, requestText, config, override) {
+  async runTurn(item, bot, primaryBot, requestText, config, finishReaction, override) {
     const key = mappingKey(item.chatId, bot, primaryBot);
     const dmMapping = !override && !item.session ? await this.mappings.get(key) : null;
+    if (this.stopped) return "done";
     const boundOwner = !override && !item.session ? dmMapping?.ownerBound?.trim() || "" : "";
     const requiresLiveOwner = Boolean(override) || Boolean(boundOwner);
     const liveOwnerGuard = () => {
@@ -112008,6 +112180,7 @@ var Bridge = class {
       await this.noticeDrop(item, config, NOTIFY.chatListFailed);
       return "done";
     }
+    if (this.stopped) return "done";
     let orcaChatId = mapping?.orcaChatId ?? null;
     if (orcaChatId && !chats.some((chat) => chat.id === orcaChatId && !chat.closed && !chat.home)) {
       if (override?.requireExistingChat) {
@@ -112087,6 +112260,7 @@ ${baseBody}` : baseBody;
         const forwarded = await this.forward(item, reply.text + dmReminderFooter, config, turnAuthorize);
         if (turnAuthorize && !turnAuthorize()) return "done";
         if (progress) {
+          void finishReaction();
           const finished = await progress.finish(
             forwarded ? "done" : "failed",
             reply.basic,
@@ -112099,6 +112273,7 @@ ${baseBody}` : baseBody;
         return "done";
       }
       if (progress) {
+        void finishReaction();
         const finished = await progress.finish("timeout", lastBasic, lastDetail);
         if (!finished && (!turnAuthorize || turnAuthorize())) await this.notify(item, config, NOTIFY.timedOut, true);
       } else if (!turnAuthorize || turnAuthorize()) {
@@ -112157,6 +112332,7 @@ ${baseBody}` : baseBody;
           }
           throw error;
         }
+        if (this.stopped) return null;
         const discovered = await discoverNewChat({
           listChats: () => this.listChats(bot),
           beforeIds,
@@ -112166,6 +112342,7 @@ ${baseBody}` : baseBody;
           now: this.now,
           sleep: this.sleep
         });
+        if (this.stopped) return null;
         if (!discovered) {
           this.log("\u65B0\u5EFA Bot \u4F1A\u8BDD\u540E\u6CA1\u6709\u627E\u5230\u65B0\u7684\u4F1A\u8BDD id");
           await this.notify(item, config, NOTIFY.createFailed, false);
@@ -112192,11 +112369,11 @@ ${baseBody}` : baseBody;
                 turns: 1,
                 botName: bot,
                 ...item.chatType === "p2p" ? { label } : {}
-              });
+              }, () => !this.stopped);
             } catch (error) {
               this.log(`\u4FDD\u5B58\u65B0\u4F1A\u8BDD\u6620\u5C04\u5931\u8D25\uFF08\u4E0D\u963B\u65AD\u56DE\u590D\uFF09\uFF1A${describeError2(error)}`);
             }
-            if (item.chatType === "p2p" && item.source !== "user") {
+            if (!this.stopped && item.chatType === "p2p" && item.source !== "user") {
               await this.mappings.recordRecent({
                 feishuChatId: item.chatId,
                 botName: bot,
@@ -112292,6 +112469,7 @@ ${baseBody}` : baseBody;
         }
         throw error;
       }
+      if (this.stopped) return "done";
       if (override) {
         try {
           await override.onBoundChat?.(reusedChatId, sentAt);
@@ -112317,12 +112495,12 @@ ${baseBody}` : baseBody;
               ...item.chatType === "p2p" ? { label } : {},
               ...boundOwner ? { ownerBound: boundOwner } : {}
             },
-            turnAuthorize
+            () => !this.stopped && liveOwnerGuard()
           );
         } catch (error) {
           this.log(`\u66F4\u65B0\u4F1A\u8BDD\u8F6E\u6B21\u5931\u8D25\uFF08\u4E0D\u963B\u65AD\u56DE\u590D\uFF09\uFF1A${describeError2(error)}`);
         }
-        if (item.chatType === "p2p" && item.source !== "user") {
+        if (!this.stopped && item.chatType === "p2p" && item.source !== "user") {
           await this.mappings.recordRecent({
             feishuChatId: item.chatId,
             botName: bot,
@@ -113137,7 +113315,7 @@ ${baseBody}` : baseBody;
           let saved = false;
           const turns = reusedSession && reusedSession.orcaChatId === orcaChatId ? reusedSession.turns + 1 : 1;
           await this.withMeetingLock(stateLockKey, async () => {
-            if (this.endedMeetings.has(meetingEndKey)) return;
+            if (this.stopped || this.endedMeetings.has(meetingEndKey)) return;
             await this.mappings.saveMeeting({
               feishuChatId: meetingScope,
               botName: targetBot,
@@ -113152,7 +113330,7 @@ ${baseBody}` : baseBody;
             });
             saved = true;
           });
-          if (saved && item.chatType === "p2p" && item.source !== "user") {
+          if (!this.stopped && saved && item.chatType === "p2p" && item.source !== "user") {
             await this.mappings.recordRecent({
               feishuChatId: item.chatId,
               botName: targetBot,
@@ -113166,7 +113344,7 @@ ${baseBody}` : baseBody;
             }).catch(() => {
             });
           }
-        } else if (item.chatType === "p2p" && item.source !== "user") {
+        } else if (!this.stopped && item.chatType === "p2p" && item.source !== "user") {
           await this.mappings.recordRecent({
             feishuChatId: item.chatId,
             botName: targetBot,
@@ -113179,9 +113357,9 @@ ${baseBody}` : baseBody;
           });
         }
       };
-      const reaction = await this.beginReaction(item, config);
+      const finishReaction = this.startReaction(item, config);
       try {
-        const turnResult = await this.runTurn(item, targetBot, primaryBot, requestText, config, {
+        const turnResult = await this.runTurn(item, targetBot, primaryBot, requestText, config, finishReaction, {
           mode: isDispatch ? "meeting-dispatch" : "meeting-ask",
           existingChatId: isDispatch ? null : existingMeetingSession?.orcaChatId ?? null,
           requireExistingChat: !isDispatch && !!existingMeetingSession?.pageToken,
@@ -113215,7 +113393,7 @@ ${baseBody}` : baseBody;
             }
             return;
           }
-          await this.runTurn(item, targetBot, primaryBot, requestText, config, {
+          await this.runTurn(item, targetBot, primaryBot, requestText, config, finishReaction, {
             mode: "meeting-ask",
             existingChatId: null,
             requireExistingChat: false,
@@ -113225,7 +113403,7 @@ ${baseBody}` : baseBody;
           });
         }
       } finally {
-        await this.endReaction(item, reaction);
+        await finishReaction();
       }
     };
     if (isDispatch) {
@@ -113244,6 +113422,12 @@ ${baseBody}` : baseBody;
       NOTIFY.privateUnavailable
     );
   }
+  // 表情与交接并行。正常完成时与终态卡并行清理，提前返回时由 finally 兜底。
+  startReaction(item, config) {
+    let ending;
+    const reaction = this.beginReaction(item, config, () => !!ending);
+    return () => ending ??= reaction.then((handle) => this.endReaction(item, handle));
+  }
   /**
    * Adds the "processing" reaction. The tenant may not accept OnIt, so the
    * documented fallbacks are tried in order; each failure is silent and the
@@ -113253,13 +113437,13 @@ ${baseBody}` : baseBody;
    * delete API directly, which is covered by `im:message.reactions:write_only`
    * and cannot remove a same-emoji reaction added by another app.
    */
-  async beginReaction(item, config) {
+  async beginReaction(item, config, ending) {
     if (!config.onItReaction || item.session?.replyAs === "user") return null;
     if (this.replyTarget(item, config).privateMode) return null;
     const add = this.channel.addReaction;
     if (typeof add !== "function") return null;
     for (const emoji of REACTION_FALLBACKS) {
-      if (!this.authorized(item)) return null;
+      if (this.stopped || ending() || !this.authorized(item) || this.replyTarget(item, this.getConfig()).privateMode) return null;
       try {
         const added = await add.call(this.channel, item.messageId, emoji);
         const reactionId = typeof added === "string" ? added.trim() : "";
@@ -113305,15 +113489,15 @@ ${baseBody}` : baseBody;
         return null;
       }
       const liveCfg = this.getConfig();
-      const detail = isTrustedDetailSender(item, liveCfg);
-      const detailAuthorize = detail ? () => (!authorize || authorize()) && isTrustedDetailSender(item, this.getConfig()) : authorize;
+      const detail2 = isTrustedDetailSender(item, liveCfg);
+      const detailAuthorize = detail2 ? () => (!authorize || authorize()) && isTrustedDetailSender(item, this.getConfig()) : authorize;
       const card = await this.sendProgressCard(item, target.chatId, bot, startedAt, {
-        detail,
-        context: detail ? detailContext(item) : void 0,
-        label: detail ? "\u79C1\u804A\u7EC6\u8282\u5361" : "\u79C1\u804A\u57FA\u7840\u5361",
+        detail: detail2,
+        context: detail2 ? detailContext(item) : void 0,
+        label: detail2 ? "\u79C1\u804A\u7EC6\u8282\u5361" : "\u79C1\u804A\u57FA\u7840\u5361",
         authorize: detailAuthorize
       });
-      if (card) bindings.push({ card, level: detail ? "detail" : "basic", primary: true });
+      if (card) bindings.push({ card, level: detail2 ? "detail" : "basic", primary: true });
       return bindings.length > 0 ? new ProgressCards(bindings) : null;
     }
     if (item.chatType === "p2p" && !item.session) {
@@ -113326,23 +113510,21 @@ ${baseBody}` : baseBody;
       if (card) bindings.push({ card, level: "detail", primary: true });
       return bindings.length > 0 ? new ProgressCards(bindings) : null;
     }
-    const base = await this.sendProgressCard(item, item.chatId, bot, startedAt, {
+    const baseTask = this.sendProgressCard(item, item.chatId, bot, startedAt, {
       detail: false,
       replyTo: item.messageId,
       authorize
     });
-    if (!base && item.session) return null;
+    if (item.session && !await baseTask) return null;
+    const detailTask = isTrustedDetailSender(item, this.getConfig()) ? this.sendProgressCard(item, item.senderId, bot, startedAt, {
+      detail: true,
+      context: detailContext(item),
+      label: "\u79C1\u804A\u7EC6\u8282\u5361",
+      authorize: () => (!authorize || authorize()) && isTrustedDetailSender(item, this.getConfig())
+    }) : null;
+    const [base, detail] = await Promise.all([baseTask, detailTask]);
     if (base) bindings.push({ card: base, level: "basic", primary: true });
-    if (isTrustedDetailSender(item, this.getConfig())) {
-      const detailAuthorize = () => (!authorize || authorize()) && isTrustedDetailSender(item, this.getConfig());
-      const detail = await this.sendProgressCard(item, item.senderId, bot, startedAt, {
-        detail: true,
-        context: detailContext(item),
-        label: "\u79C1\u804A\u7EC6\u8282\u5361",
-        authorize: detailAuthorize
-      });
-      if (detail) bindings.push({ card: detail, level: "detail" });
-    }
+    if (detail) bindings.push({ card: detail, level: "detail" });
     return bindings.length > 0 ? new ProgressCards(bindings) : null;
   }
   /** Posts one card and returns its updater; logs and returns null on failure. */
@@ -113397,38 +113579,49 @@ ${baseBody}` : baseBody;
     return normalizeReplyTimeoutMinutes(config.replyTimeoutMinutes) * 6e4;
   }
   async waitForReply(bot, orcaChatId, baseline, body, timeoutMs, onProgress, wantDetail = false) {
-    const deadline = this.now() + timeoutMs;
+    const started = this.now();
+    const deadline = started + timeoutMs;
+    const cursor = {};
     let warned = false;
+    let failures = 0;
     while (!this.stopped && this.now() < deadline) {
-      let chatClosed = false;
-      try {
-        const chats = await this.gateway.listChats(bot);
-        chatClosed = !chats.some((candidate) => candidate.id === orcaChatId && !candidate.closed);
-      } catch {
-      }
       let reply = null;
       try {
         reply = await this.gateway.readReply(orcaChatId);
+        failures = 0;
       } catch (error) {
+        reply = null;
+        if (++failures >= 2 && !this.stopped) {
+          failures = 0;
+          try {
+            const chats = await this.listChats(bot);
+            if (!chats.some((chat) => chat.id === orcaChatId && !chat.closed)) return null;
+          } catch {
+          }
+        }
         if (!warned) {
           this.log(`\u8F6E\u8BE2 Bot \u56DE\u590D\u5931\u8D25\uFF1A${describeError2(error)}`);
           warned = true;
         }
       }
+      if (this.stopped) return null;
       if (reply) {
         let basic = { steps: [] };
         let detail = null;
         if (onProgress && handoffEntryIndex(reply.entries, body) >= 0) {
           basic = progressView(reply.entries, 8, false);
-          if (wantDetail) detail = this.progressFor(orcaChatId, reply.entries);
+          if (wantDetail) detail = this.progressFor(orcaChatId, reply.entries, cursor);
           onProgress(basic, detail, reply.state);
         }
-        if (!chatClosed && reply.state !== "working" && transcriptChanged(baseline, reply.entries)) {
+        if (reply.state !== "working" && transcriptChanged(baseline, reply.entries)) {
           const text = handoffReplyText(reply.entries, body);
           if (typeof text === "string" && text.trim()) return { text, basic, detail };
         }
       }
-      await this.sleep(this.pollIntervalMs);
+      const now = this.now();
+      const elapsed = now - started;
+      const interval = this.pollIntervalMs ?? (elapsed < 1e4 ? 1e3 : elapsed < 6e4 ? 1500 : 2e3);
+      if (now < deadline) await this.sleep(Math.min(interval, deadline - now));
     }
     return null;
   }
@@ -113456,13 +113649,13 @@ ${baseBody}` : baseBody;
    * the local journal's thinking/tool arguments merged in. Only called when a
    * detail card exists, so a group's basic card never reads the journal.
    */
-  progressFor(orcaChatId, entries) {
+  progressFor(orcaChatId, entries, cursor) {
     const base = progressView(entries, 8, true);
     const journal = this.getJournal();
     if (!journal) return base;
     let rich = null;
     try {
-      rich = journal.read(orcaChatId);
+      rich = journal.read(orcaChatId, cursor);
     } catch {
       rich = null;
     }
@@ -113759,41 +113952,72 @@ var PENDING_TTL = 6e4;
 function validId(value) {
   return typeof value === "string" && value.length > 0;
 }
+function history(ids) {
+  return new Set(Array.isArray(ids) ? ids.filter(validId).slice(-3e3) : []);
+}
 var MessageState = class {
   constructor(storage) {
     this.storage = storage;
   }
   storage;
   tail = Promise.resolve();
+  state;
   bursts = /* @__PURE__ */ new Map();
   retries = /* @__PURE__ */ new Map();
-  // 每次读取最近一次成功写入的快照。写入失败不能放行本次发送。
-  change(mutate) {
-    const run = this.tail.then(async () => {
+  async load() {
+    if (!this.state) {
       const raw = await this.storage.get(STORAGE_KEYS.messageState);
-      const state = {
-        inbox: Array.isArray(raw?.inbox) ? raw.inbox.filter(validId) : [],
-        outbox: Array.isArray(raw?.outbox) ? raw.outbox.filter(validId) : [],
-        pending: Array.isArray(raw?.pending) ? raw.pending.filter((p) => validId(p?.uuid) && validId(p.key) && Number.isFinite(p.at)) : []
+      const rows = Array.isArray(raw?.pending) ? raw.pending.filter((p) => validId(p?.uuid) && validId(p.key) && Number.isFinite(p.at)).slice(-500) : [];
+      this.state = {
+        inbox: history(raw?.inbox),
+        outbox: history(raw?.outbox),
+        pending: new Map(rows.map((p) => [p.uuid, p])),
+        byKey: new Map(rows.map((p) => [p.key, p]))
       };
-      const result = mutate(state);
-      if (result === "duplicate" || result === "pending" || result === "queue_full") return result;
-      state.inbox = state.inbox.slice(-3e3);
-      state.outbox = state.outbox.slice(-3e3);
-      state.pending = state.pending.slice(-500);
-      await this.storage.set(STORAGE_KEYS.messageState, state);
-      return result;
-    });
+    }
+    return this.state;
+  }
+  enqueue(work) {
+    const run = this.tail.then(work);
     this.tail = run.then(() => {
     }, () => {
     });
     return run;
   }
+  // 串行区内才可读写索引。写失败时结果可能未知，下次操作先回读持久化快照。
+  async persist() {
+    const { inbox, outbox, pending } = this.state;
+    while (inbox.size > 3e3) inbox.delete(inbox.values().next().value);
+    while (outbox.size > 3e3) outbox.delete(outbox.values().next().value);
+    try {
+      await this.storage.set(STORAGE_KEYS.messageState, {
+        inbox: [...inbox],
+        outbox: [...outbox],
+        pending: [...pending.values()]
+      });
+    } catch (error) {
+      this.state = void 0;
+      throw error;
+    }
+  }
+  warm() {
+    return this.enqueue(async () => {
+      await this.load();
+    });
+  }
+  reset() {
+    return this.enqueue(async () => {
+      this.state = void 0;
+      this.bursts.clear();
+      this.clearRetries();
+    });
+  }
   admit(id, key, now, automatic, retry2) {
-    return this.change((state) => {
-      if (state.inbox.includes(id) || state.outbox.includes(id)) return "duplicate";
-      const pending = state.pending.find((p) => p.key === key && now - p.at < PENDING_TTL);
-      if (pending) {
+    return this.enqueue(async () => {
+      const state = await this.load();
+      if (state.inbox.has(id) || state.outbox.has(id)) return "duplicate";
+      const pending = state.byKey.get(key);
+      if (pending && now - pending.at < PENDING_TTL) {
         if (retry2) {
           let queue = this.retries.get(key);
           if (!queue) {
@@ -113809,7 +114033,8 @@ var MessageState = class {
         }
         return "pending";
       }
-      state.inbox.push(id);
+      state.inbox.add(id);
+      await this.persist();
       if (automatic) {
         const times = (this.bursts.get(key) ?? []).filter((t) => now - t.at < 6e4);
         if (times.length >= 6) return "paused";
@@ -113819,11 +114044,16 @@ var MessageState = class {
       return "accepted";
     });
   }
-  rollback(id, key) {
-    return this.change((state) => {
-      state.inbox = state.inbox.filter((value) => value !== id);
-      const burst = this.bursts.get(key);
-      if (burst) this.bursts.set(key, burst.filter((entry) => entry.id !== id));
+  rollback(items) {
+    if (!items.length) return Promise.resolve();
+    return this.enqueue(async () => {
+      const state = await this.load();
+      for (const { id } of items) state.inbox.delete(id);
+      await this.persist();
+      for (const { id, key } of items) {
+        const burst = this.bursts.get(key);
+        if (burst) this.bursts.set(key, burst.filter((entry) => entry.id !== id));
+      }
     });
   }
   async replay(key) {
@@ -113838,8 +114068,15 @@ var MessageState = class {
     this.retries.clear();
   }
   begin(key, uuid, now) {
-    return this.change((state) => {
-      state.pending = [...state.pending.filter((p) => now - p.at < PENDING_TTL), { key, uuid, at: now }];
+    return this.enqueue(async () => {
+      const state = await this.load();
+      for (const [id, row] of state.pending) {
+        if (now - row.at >= PENDING_TTL) state.pending.delete(id);
+      }
+      if (state.pending.size >= 500 || state.pending.has(uuid)) throw new Error("\u6295\u9012\u4ECD\u5728\u8FDB\u884C\u6216\u5DF2\u8FBE\u4E0A\u9650");
+      state.pending.set(uuid, { key, uuid, at: now });
+      state.byKey = new Map([...state.pending.values()].map((p) => [p.key, p]));
+      await this.persist();
     });
   }
   resume(key) {
@@ -113847,18 +114084,27 @@ var MessageState = class {
   }
   seed(ids) {
     if (!ids.length) return Promise.resolve();
-    return this.change((state) => {
-      const seen = new Set(state.inbox);
-      const fresh = ids.filter((id) => id && !seen.has(id));
-      if (fresh.length) state.inbox = [...state.inbox, ...fresh];
+    return this.enqueue(async () => {
+      const state = await this.load();
+      const size = state.inbox.size;
+      for (const id of ids) if (id) state.inbox.add(id);
+      if (size !== state.inbox.size) await this.persist();
     });
   }
   async finish(uuid, id, chunks = []) {
-    const finished = await this.change((state) => {
-      const pending = state.pending.find((p) => p.uuid === uuid);
-      state.pending = state.pending.filter((p) => p.uuid !== uuid);
-      if (id) state.outbox = [...state.outbox, .../* @__PURE__ */ new Set([id, ...chunks])];
-      return pending;
+    const finished = await this.enqueue(async () => {
+      const state = await this.load();
+      const pending = state.pending.get(uuid);
+      state.pending.delete(uuid);
+      state.byKey = new Map([...state.pending.values()].map((p) => [p.key, p]));
+      if (id) {
+        for (const value of [id, ...chunks]) {
+          state.outbox.delete(value);
+          state.outbox.add(value);
+        }
+      }
+      await this.persist();
+      return pending && !state.byKey.has(pending.key) ? pending : void 0;
     });
     if (finished) await this.replay(finished.key);
   }
@@ -113971,12 +114217,35 @@ var MappingStore = class {
   threads;
   messages;
   tail = Promise.resolve();
-  async load() {
-    return normalizeMappings(await this.storage.get(this.key));
+  mappings;
+  recent;
+  async index() {
+    return this.mappings ??= new Map(Object.entries(normalizeMappings(await this.storage.get(this.key))));
   }
-  async get(feishuChatId) {
-    const all = await this.load();
-    return all[feishuChatId] ?? null;
+  // 同一持久化键只有一个写队列。切换身份时在队列内清空缓存，避免旧写操作覆盖新快照。
+  async reset() {
+    await Promise.all([
+      this.messages.reset(),
+      this.threads.reset(),
+      this.enqueue(async () => {
+        this.mappings = void 0;
+        this.recent = void 0;
+      })
+    ]);
+  }
+  async warm() {
+    await Promise.all([this.messages.warm(), this.threads.warm(), this.enqueue(() => this.index())]);
+  }
+  load() {
+    return this.enqueue(async () => Object.fromEntries(
+      [...await this.index()].map(([key, value]) => [key, { ...value }])
+    ));
+  }
+  get(feishuChatId) {
+    return this.enqueue(async () => {
+      const row = (await this.index()).get(feishuChatId);
+      return row ? { ...row } : null;
+    });
   }
   set(feishuChatId, orcaChatId, now = Date.now(), meta, guard) {
     const entry = {
@@ -113994,17 +114263,20 @@ var MappingStore = class {
   remove(feishuChatId) {
     return this.write(feishuChatId, null).then(() => void 0);
   }
+  async recentRows() {
+    return this.recent ??= normalizeRecent(await this.storage.get(STORAGE_KEYS.recentSessions));
+  }
   async listRecent(feishuChatId, botName) {
-    const all = normalizeRecent(await this.storage.get(STORAGE_KEYS.recentSessions));
+    const all = await this.enqueue(() => this.recentRows());
     const targetBot = botName?.trim().toLowerCase();
     return all.filter(
       (row) => row.feishuChatId === feishuChatId && (!targetBot || row.botName.toLowerCase() === targetBot)
-    ).sort((a, b) => b.updatedAt - a.updatedAt);
+    ).map((row) => ({ ...row })).sort((a, b) => b.updatedAt - a.updatedAt);
   }
   recordRecent(entry) {
     let retained = false;
-    return this.enqueueWrite(async () => {
-      const all = normalizeRecent(await this.storage.get(STORAGE_KEYS.recentSessions));
+    return this.enqueue(async () => {
+      const all = await this.recentRows();
       const rest = all.filter(
         (row) => !(row.feishuChatId === entry.feishuChatId && row.botName.toLowerCase() === entry.botName.toLowerCase() && row.orcaChatId === entry.orcaChatId)
       );
@@ -114018,7 +114290,9 @@ var MappingStore = class {
       retained = kept.some(
         (row) => row.feishuChatId === entry.feishuChatId && row.botName.toLowerCase() === entry.botName.toLowerCase() && row.orcaChatId === entry.orcaChatId
       );
+      this.recent = void 0;
       await this.storage.set(STORAGE_KEYS.recentSessions, kept);
+      this.recent = kept;
     }).then(() => retained);
   }
   async listMeetings(feishuChatId, botName) {
@@ -114035,7 +114309,7 @@ var MappingStore = class {
     ) ?? null;
   }
   saveMeeting(session) {
-    return this.enqueueWrite(async () => {
+    return this.enqueue(async () => {
       const all = normalizeMeetings(await this.storage.get(STORAGE_KEYS.meetingSessions));
       const rest = all.filter(
         (row) => !(row.feishuChatId === session.feishuChatId && row.botName.toLowerCase() === session.botName.toLowerCase() && row.meetingId === session.meetingId)
@@ -114047,7 +114321,7 @@ var MappingStore = class {
   }
   removeMeeting(feishuChatId, botName, meetingId, guard) {
     let removed = false;
-    return this.enqueueWrite(async () => {
+    return this.enqueue(async () => {
       if (guard && !guard()) return;
       const all = normalizeMeetings(await this.storage.get(STORAGE_KEYS.meetingSessions));
       if (guard && !guard()) return;
@@ -114062,7 +114336,7 @@ var MappingStore = class {
   /** 按已确认结束的 meetingId 清理该作用域下所有 Bot 的陈旧会议问答绑定。 */
   removeMeetingById(feishuChatId, meetingId) {
     let removed = false;
-    return this.enqueueWrite(async () => {
+    return this.enqueue(async () => {
       const all = normalizeMeetings(await this.storage.get(STORAGE_KEYS.meetingSessions));
       const next = all.filter((row) => {
         const match = row.feishuChatId === feishuChatId && row.meetingId === meetingId;
@@ -114072,21 +114346,25 @@ var MappingStore = class {
       if (removed) await this.storage.set(STORAGE_KEYS.meetingSessions, next);
     }).then(() => removed);
   }
-  enqueueWrite(fn) {
+  enqueue(fn) {
     const run = this.tail.then(fn);
-    this.tail = run.catch(() => {
+    this.tail = run.then(() => {
+    }, () => {
     });
     return run;
   }
   write(key, value, guard) {
     let written = false;
-    return this.enqueueWrite(async () => {
+    return this.enqueue(async () => {
       if (guard && !guard()) return;
-      const all = await this.load();
+      const all = Object.fromEntries(await this.index());
       if (guard && !guard()) return;
       if (value) all[key] = value;
       else delete all[key];
-      await this.storage.set(this.key, prune(all));
+      const kept = prune(all);
+      this.mappings = void 0;
+      await this.storage.set(this.key, kept);
+      this.mappings = new Map(Object.entries(kept));
       written = true;
     }).then(() => written);
   }
@@ -114403,7 +114681,6 @@ var FeishuBridgeRuntime = class {
   orca;
   cliInstance = null;
   mappings;
-  dedup = new Deduper();
   chatNames = /* @__PURE__ */ new Map();
   qrAuth;
   /** Every secret seen this run, so the SDK logger redacts all of them. */
@@ -114418,7 +114695,6 @@ var FeishuBridgeRuntime = class {
   bridge = null;
   storage;
   userCli = new LarkCli();
-  botClient;
   outbound;
   poller;
   pollError = null;
@@ -114483,6 +114759,7 @@ var FeishuBridgeRuntime = class {
   }
   async init() {
     await this.loadState();
+    await this.mappings.warm().catch((error) => this.log("\u9884\u8BFB\u4F1A\u8BDD\u72B6\u6001\u5931\u8D25\uFF1A" + describeError2(error)));
     if (this.config.appId && this.hasSecret) {
       void this.connect().catch(() => {
       });
@@ -114495,9 +114772,9 @@ var FeishuBridgeRuntime = class {
     this.disposed = true;
     this.poller?.stop();
     this.qrAuth.cancelAll();
-    this.bridge?.stop();
+    const flushed = this.bridge?.stop() ?? this.mappings.threads.flush();
     this.bridge = null;
-    await this.closeChannel();
+    await Promise.all([flushed, this.closeChannel()]);
     this.state = "disconnected";
   }
   async loadState() {
@@ -114578,6 +114855,7 @@ var FeishuBridgeRuntime = class {
     }
     const fullInput = input;
     const previousAppId = this.config.appId;
+    const previousOwner = this.config.ownerOpenId;
     const previousDomain = this.config.domain;
     const hasChannel = this.channel !== null || this.state === "connecting";
     const nextMeetingExcluded = fullInput?.meetingExcludedBots !== void 0 ? normalizeBotNameList(fullInput.meetingExcludedBots) : this.config.meetingExcludedBots;
@@ -114611,6 +114889,10 @@ var FeishuBridgeRuntime = class {
         this.resetIdentity();
         this.setState("disconnected");
         await this.closeChannel();
+      } else if (previousOwner !== next.ownerOpenId) {
+        const hadBridge = !!this.bridge;
+        this.resetBridge();
+        if (hadBridge) this.ensureBridge();
       }
       this.syncPoller();
     } catch (error) {
@@ -114727,10 +115009,14 @@ var FeishuBridgeRuntime = class {
   }
   resetIdentity() {
     this.identityVersion++;
-    this.bridge?.stop();
-    this.bridge = null;
-    this.botClient = void 0;
     this.outbound = void 0;
+    this.resetBridge();
+  }
+  resetBridge() {
+    this.chatNames.clear();
+    void this.bridge?.stop();
+    this.bridge = null;
+    void this.mappings.reset().catch((error) => this.log("\u91CD\u7F6E\u4F1A\u8BDD\u7D22\u5F15\u5931\u8D25\uFF1A" + describeError2(error)));
     this.poller?.stop();
     this.poller = void 0;
     this.pollerConfig = "";
@@ -114740,7 +115026,7 @@ var FeishuBridgeRuntime = class {
   ensureBridge() {
     if (this.bridge) return this.bridge;
     const outbound = () => {
-      if (!this.outbound) throw new Error("Bot \u5BA2\u6237\u7AEF\u672A\u914D\u7F6E");
+      if (!this.outbound || this.bridge !== bridge) throw new Error("Bot \u5BA2\u6237\u7AEF\u672A\u914D\u7F6E");
       return this.outbound;
     };
     const port = {
@@ -114755,15 +115041,14 @@ var FeishuBridgeRuntime = class {
         await outbound().removeReaction(messageId, reactionId);
       }
     };
-    const version = this.identityVersion;
-    this.bridge = new Bridge({
+    const bridge = new Bridge({
       gateway: this.cli,
-      botClient: () => this.botClient,
+      botClient: () => outbound().rawClient,
       userCli: this.userCli,
       meetings: this.userCli,
       userReferences: new ReferenceExpander(this.userCli),
       onUserError: (error) => {
-        if (this.poller && version === this.identityVersion && (error || this.userReplyError)) {
+        if (this.poller && this.bridge === bridge && (error || this.userReplyError)) {
           this.setPollStatus(error, "reply");
         }
       },
@@ -114772,12 +115057,12 @@ var FeishuBridgeRuntime = class {
       getConfig: () => this.config,
       log: (message) => this.log(message),
       onRefused: (refused) => this.recordRefused(refused),
-      dedup: this.dedup,
       references: new ReferenceExpander({
         fetchRawMessage: (messageId) => outbound().fetchRawMessage(messageId)
       })
     });
-    return this.bridge;
+    this.bridge = bridge;
+    return bridge;
   }
   get pollerError() {
     return this.pollError ?? this.userReplyError;
@@ -114871,14 +115156,13 @@ var FeishuBridgeRuntime = class {
       }
       let channel = null;
       try {
-        const [{ createLarkChannel: createLarkChannel2 }, { Client: Client2, Domain: Domain2 }] = await Promise.all([
+        const [{ createLarkChannel: createLarkChannel2 }, { Domain: Domain2 }] = await Promise.all([
           Promise.resolve().then(() => (init_dist4(), dist_exports)),
           Promise.resolve().then(() => __toESM(require_lib2(), 1))
         ]);
         if (obsolete()) return cancelled;
         const domain = this.config.domain === "lark" ? Domain2.Lark : Domain2.Feishu;
         const logger = createRedactingLogger({ secrets: [secret, ...this.redactedSecrets] });
-        this.botClient = new Client2({ appId, appSecret: secret, domain, logger, loggerLevel: 0 });
         channel = createLarkChannel2({
           appId,
           appSecret: secret,
@@ -114931,6 +115215,7 @@ var FeishuBridgeRuntime = class {
   disconnect() {
     const run = async () => {
       await this.closeChannel();
+      await this.mappings.threads.flush().catch((error) => this.log("\u4FDD\u5B58\u8BDD\u9898\u6D3B\u8DC3\u65F6\u95F4\u5931\u8D25\uFF1A" + describeError2(error)));
       this.setState("disconnected");
       return { ok: true };
     };
@@ -114971,6 +115256,7 @@ var FeishuBridgeRuntime = class {
   }
   onMessage(channel, message) {
     if (this.disposed || !this.bridge || this.outbound !== channel) return;
+    const bridge = this.bridge;
     if (!message?.chatId) return;
     if (!validRoute(message.messageId, message.rootId, message.threadId)) return this.logDrop("invalid_route");
     try {
@@ -114983,9 +115269,9 @@ var FeishuBridgeRuntime = class {
       if (message.chatType === "group" && this.config.groupsEnabled && this.config.groupAllowlist.includes(message.chatId)) {
         chatName = await this.resolveChatName(channel, message.chatId);
       }
-      if (this.outbound !== channel) return;
+      if (this.outbound !== channel || this.bridge !== bridge) return;
       const item = fromChannel(message, chatName);
-      const decision = await this.bridge?.handleMessage(item);
+      const decision = await bridge.handleMessage(item);
       if (decision && !decision.allowed && decision.reason !== "duplicate" && decision.reason !== "pending") {
         this.logDrop(decision.reason);
       }
@@ -114996,6 +115282,7 @@ var FeishuBridgeRuntime = class {
   }
   async resolveChatName(channel, chatId) {
     if (this.chatNames.has(chatId)) return this.chatNames.get(chatId);
+    const bridge = this.bridge;
     let name;
     try {
       const info = await channel.getChatInfo(chatId);
@@ -115003,6 +115290,7 @@ var FeishuBridgeRuntime = class {
     } catch {
       name = void 0;
     }
+    if (this.bridge !== bridge || this.outbound !== channel) return void 0;
     if (this.chatNames.size >= 200) this.chatNames.clear();
     this.chatNames.set(chatId, name);
     return name;

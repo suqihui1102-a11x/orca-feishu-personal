@@ -244,3 +244,71 @@ test('reading opens the journal read-only and does not modify it', { skip: skipS
     db.cleanup()
   }
 })
+
+test('回合水位仅读增量与可变尾行，原位更新、跨 user、切会话和截断均不带入上轮详情',
+  { skip: skipSqlite }, () => {
+    const db = createDb([
+      { ordinal: 1, body: user('go') },
+      { ordinal: 2, body: reasoning('first') },
+      { ordinal: 3, body: tool({ command: 'build' }) },
+      { ordinal: 4, body: tool({ command: 'test' }) },
+      { ordinal: 1, sessionId: 's2', body: user('other') }
+    ])
+    const reader = new JournalProgressReader({ dbPath: db.dbPath })
+    const writer = new DatabaseSync(db.dbPath)
+    const cursor = {}
+    try {
+      const first = reader.read('s1', cursor)!
+      assert.equal(first.steps.length, 2)
+      const stmt = reader['queryStmt']!
+      const read = stmt.all.bind(stmt)
+      const counts: number[] = []
+      stmt.all = (...args) => {
+        const rows = read(...args)
+        counts.push(rows.length)
+        return rows
+      }
+      writer.prepare('UPDATE journal_items SET payload_json=? WHERE ordinal=4')
+        .run(JSON.stringify({ itemId: 'item-4', body: tool({ command: 'test' }, 'passed') }))
+      const next = reader.read('s1', cursor)!
+      assert.equal(next.steps[1].output, 'passed')
+      assert.equal(first.steps[1].output, undefined)
+      assert.equal(next.thinking, 'first')
+      const add = writer.prepare("INSERT INTO journal_items VALUES ('s1', 'item', ?, 'message', ?, 1, 0, 0, ?)")
+      add.run(5, 'user', JSON.stringify(user('new')))
+      add.run(6, 'reasoning', JSON.stringify(reasoning('next')))
+      assert.deepEqual(reader.read('s1', cursor), { thinking: 'next', steps: [] })
+      assert.deepEqual(counts, [1, 3])
+      writer.exec('DELETE FROM journal_items WHERE ordinal > 3')
+      assert.deepEqual(reader.read('s1', cursor), reader.read('s1'))
+      assert.equal(reader.read('s2', cursor), null)
+    } finally {
+      writer.close()
+      reader.close()
+      db.cleanup()
+    }
+  })
+
+test('日志截断后复用同一 ordinal，水位行换 ID 或缩短时不拼接旧思考', { skip: skipSqlite }, () => {
+  for (const replaceId of [true, false]) {
+    const db = createDb([
+      { ordinal: 1, body: user('first') },
+      { ordinal: 2, body: reasoning('old thinking') },
+      { ordinal: 3, body: tool({ command: 'old command' }) }
+    ])
+    const reader = new JournalProgressReader({ dbPath: db.dbPath })
+    const writer = new DatabaseSync(db.dbPath)
+    const cursor = {}
+    try {
+      assert.equal(reader.read('s1', cursor)?.thinking, 'old thinking')
+      writer.exec('DELETE FROM journal_items')
+      writer.prepare("INSERT INTO journal_items VALUES ('s1', ?, 3, 'tool-call', '', 1, 0, 0, ?)")
+        .run(replaceId ? 'new-item' : 'item-3', JSON.stringify(tool({ command: replaceId ? 'x'.repeat(100) : 'ls' })))
+      assert.deepEqual(reader.read('s1', cursor), reader.read('s1'))
+    } finally {
+      writer.close()
+      reader.close()
+      db.cleanup()
+    }
+  }
+})

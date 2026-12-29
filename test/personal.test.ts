@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { normalizeConfig, type PersonalChatRule } from '../src/config'
 import type { IncomingMessage } from '../src/incoming'
-import { decodeCli, LarkCli } from '../src/lark-cli'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { decodeCli, LarkCli, resolveLarkCli } from '../src/lark-cli'
 import { MappingStore } from '../src/mapping'
 import { personalTrigger } from '../src/policy'
 import { UserPollSource } from '../src/user-poller'
@@ -400,4 +403,111 @@ test('mget 保留合并转发的子项和时间，普通单条引用排除无关
   assert.deepEqual(items.map(m => [m.message_id, m.upper_message_id, m.create_time]),
     [['root', undefined, 123], ['child', 'root', 124]])
   assert.deepEqual((await cli.fetchRawMessage('child')).map(m => m.message_id), ['child'])
+})
+
+test('只绕过官方 shim，缓存命中后原生程序消失可回退，已执行失败绝不重放', {
+  skip: process.platform === 'win32'
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lark-fake-'))
+  const path = process.env.PATH
+  try {
+    process.env.PATH = dir
+    const pkg = join(dir, '@larksuite', 'cli')
+    mkdirSync(join(pkg, 'scripts'), { recursive: true })
+    mkdirSync(join(pkg, 'bin'))
+    const entry = join(dir, 'lark-cli')
+    const shim = join(pkg, 'scripts', 'run.js')
+    const native = join(pkg, 'bin', 'lark-cli')
+    const stub = (name: string) => `#!/bin/sh\necho '{"ok":true,"identity":"user","data":{"messages":[{"message_id":"${name}","create_time":123,"msg_type":"text"}]}}'\n`
+    writeFileSync(shim, stub('shim'), { mode: 0o700 })
+    symlinkSync(shim, entry)
+    assert.equal(resolveLarkCli(dir), 'lark-cli')
+    writeFileSync(native, stub('native'), { mode: 0o700 })
+    const cli = new LarkCli()
+    assert.equal((await cli.list(rule, 0))[0].messageId, 'native')
+    writeFileSync(native, '#!/bin/sh\nexit 1\n')
+    await assert.rejects(cli.list(rule, 0), /有效 JSON/)
+    rmSync(native)
+    assert.equal((await cli.list(rule, 0))[0].messageId, 'shim')
+  } finally {
+    if (path === undefined) delete process.env.PATH
+    else process.env.PATH = path
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('话题按活跃时间分级，冷话题独立回补且 pending 下一轮重试，空页不重复写游标', async t => {
+  const start = Date.now()
+  let now = start
+  const storage = memoryStorage()
+  const { threads } = new MappingStore(storage)
+  for (const [id, age] of [['hot', 1], ['warm', 350_000], ['cold', 4_000_000]] as const) {
+    await threads.save({
+      appId: config.appId, chatId: rule.chatId, ownerId: owner, personal: true, status: 'active',
+      rootMessageId: 'om_' + id, threadId: id, orcaChatId: 'chat-' + id, botName: 'Bot',
+      replyAs: 'user', createdAt: start - 5_000_000, lastActiveAt: start - age
+    })
+  }
+  const writes = t.mock.method(storage, 'set')
+  const reads = t.mock.method(storage, 'get')
+  const calls: string[] = []
+  const accepted: string[] = []
+  const poller = new UserPollSource({
+    config, storage, threads, now: () => now, botOpenId: () => undefined,
+    status: e => assert.equal(e, null),
+    async accept(message) {
+      accepted.push(message.messageId)
+      return accepted.length === 1 ? { allowed: false, reason: 'pending' } : { allowed: true }
+    },
+    cli: { async list(_, since, thread) {
+      calls.push(thread ?? 'main')
+      if (thread === 'cold' && now >= start + 120_000) {
+        assert.equal(since, start)
+        return [{ ...row, createTime: start + 2000 }]
+      }
+      return []
+    } }
+  })
+  for (const offset of [0, 8000, 32_000, 120_000, 128_000]) {
+    now = start + offset
+    await poller.poll()
+  }
+  assert.deepEqual(calls, ['main', 'hot', 'warm', 'cold', 'main', 'hot', 'main', 'hot', 'warm',
+    'main', 'hot', 'warm', 'cold', 'main', 'hot', 'cold'])
+  assert.deepEqual(accepted, [row.messageId, row.messageId])
+  assert.equal(writes.mock.callCount(), 1)
+  assert.equal(reads.mock.callCount(), 1)
+})
+
+test('主列表与话题列表延迟 25–50 秒才可见时均能回补，重叠页不重复处理', async () => {
+  const start = Date.now()
+  let now = start
+  const storage = memoryStorage()
+  const store = new MappingStore(storage)
+  await store.threads.save({
+    appId: config.appId, chatId: rule.chatId, ownerId: owner, personal: true, status: 'active',
+    rootMessageId: 'root', threadId: 'thread', orcaChatId: 'chat', botName: 'Bot',
+    replyAs: 'user', createdAt: start, lastActiveAt: start
+  })
+  const received: string[] = []
+  const poller = new UserPollSource({
+    config, storage, threads: store.threads, now: () => now, botOpenId: () => undefined,
+    status: error => assert.equal(error, null),
+    async accept(message) {
+      const result = await store.messages.admit(message.messageId, 'key', now, false)
+      if (result !== 'accepted') return { allowed: false, reason: 'duplicate' }
+      received.push(message.messageId)
+      return { allowed: true }
+    },
+    cli: { async list(_, since, thread) {
+      const created = start + 1000
+      if (now - created < (thread ? 50_000 : 25_000) || created < since) return []
+      return [{ ...row, messageId: thread ? 'delayed-thread' : 'delayed-chat', createTime: created }]
+    } }
+  })
+  for (const offset of [0, 20_000, 26_000, 45_000, 51_000, 70_000]) {
+    now = start + offset
+    await poller.poll()
+  }
+  assert.deepEqual(received, ['delayed-chat', 'delayed-thread'])
 })
