@@ -1,11 +1,7 @@
 import { STORAGE_KEYS } from './config'
 import type { JsonStorage } from './mapping'
 
-interface History {
-  inbox: string[]
-  outbox: string[]
-  pending: { uuid: string; key: string; at: number }[]
-}
+interface Pending { uuid: string; key: string; at: number }
 
 const PENDING_TTL = 60_000
 
@@ -13,8 +9,18 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }
 
+function history(ids: unknown) {
+  return new Set<string>(Array.isArray(ids) ? ids.filter(validId).slice(-3000) : [])
+}
+
 export class MessageState {
   private tail = Promise.resolve()
+  private state?: {
+    inbox: Set<string>
+    outbox: Set<string>
+    pending: Map<string, Pending>
+    byKey: Map<string, Pending>
+  }
   private readonly bursts = new Map<string, { id: string; at: number }[]>()
   private readonly retries = new Map<string, {
     items: Map<string, () => Promise<void>>
@@ -23,33 +29,61 @@ export class MessageState {
 
   constructor(private readonly storage: JsonStorage) {}
 
-  // 每次读取最近一次成功写入的快照。写入失败不能放行本次发送。
-  private change<T>(mutate: (state: History) => T): Promise<T> {
-    const run = this.tail.then(async () => {
-      const raw = await this.storage.get(STORAGE_KEYS.messageState) as History | null
-      const state: History = {
-        inbox: Array.isArray(raw?.inbox) ? raw.inbox.filter(validId) : [],
-        outbox: Array.isArray(raw?.outbox) ? raw.outbox.filter(validId) : [],
-        pending: Array.isArray(raw?.pending) ? raw.pending.filter(p =>
-          validId(p?.uuid) && validId(p.key) && Number.isFinite(p.at)) : []
+  private async load() {
+    if (!this.state) {
+      const raw = await this.storage.get(STORAGE_KEYS.messageState) as {
+        inbox?: unknown; outbox?: unknown; pending?: Pending[]
+      } | null
+      const rows = Array.isArray(raw?.pending) ? raw.pending.filter(p =>
+        validId(p?.uuid) && validId(p.key) && Number.isFinite(p.at)).slice(-500) : []
+      this.state = {
+        inbox: history(raw?.inbox), outbox: history(raw?.outbox),
+        pending: new Map(rows.map(p => [p.uuid, p])),
+        byKey: new Map(rows.map(p => [p.key, p]))
       }
-      const result = mutate(state)
-      if (result === 'duplicate' || result === 'pending' || result === 'queue_full') return result
-      state.inbox = state.inbox.slice(-3000)
-      state.outbox = state.outbox.slice(-3000)
-      state.pending = state.pending.slice(-500)
-      await this.storage.set(STORAGE_KEYS.messageState, state)
-      return result
-    })
+    }
+    return this.state
+  }
+
+  private enqueue<T>(work: () => Promise<T>) {
+    const run = this.tail.then(work)
     this.tail = run.then(() => {}, () => {})
     return run
   }
 
+  // 串行区内才可读写索引。写失败时结果可能未知，下次操作先回读持久化快照。
+  private async persist() {
+    const { inbox, outbox, pending } = this.state!
+    while (inbox.size > 3000) inbox.delete(inbox.values().next().value!)
+    while (outbox.size > 3000) outbox.delete(outbox.values().next().value!)
+    try {
+      await this.storage.set(STORAGE_KEYS.messageState, {
+        inbox: [...inbox], outbox: [...outbox], pending: [...pending.values()]
+      })
+    } catch (error) {
+      this.state = undefined
+      throw error
+    }
+  }
+
+  warm() {
+    return this.enqueue(async () => { await this.load() })
+  }
+
+  reset() {
+    return this.enqueue(async () => {
+      this.state = undefined
+      this.bursts.clear()
+      this.clearRetries()
+    })
+  }
+
   admit(id: string, key: string, now: number, automatic: boolean, retry?: () => Promise<void>) {
-    return this.change(state => {
-      if (state.inbox.includes(id) || state.outbox.includes(id)) return 'duplicate'
-      const pending = state.pending.find(p => p.key === key && now - p.at < PENDING_TTL)
-      if (pending) {
+    return this.enqueue(async () => {
+      const state = await this.load()
+      if (state.inbox.has(id) || state.outbox.has(id)) return 'duplicate'
+      const pending = state.byKey.get(key)
+      if (pending && now - pending.at < PENDING_TTL) {
         // 与 pending 检查串行注册，避免回执先于重试入队。重启遗留的记录按原期限唤醒。
         if (retry) {
           let queue = this.retries.get(key)
@@ -66,7 +100,8 @@ export class MessageState {
         }
         return 'pending'
       }
-      state.inbox.push(id)
+      state.inbox.add(id)
+      await this.persist()
       if (automatic) {
         const times = (this.bursts.get(key) ?? []).filter(t => now - t.at < 60_000)
         if (times.length >= 6) return 'paused'
@@ -77,11 +112,16 @@ export class MessageState {
     })
   }
 
-  rollback(id: string, key: string) {
-    return this.change(state => {
-      state.inbox = state.inbox.filter(value => value !== id)
-      const burst = this.bursts.get(key)
-      if (burst) this.bursts.set(key, burst.filter(entry => entry.id !== id))
+  rollback(items: { id: string; key: string }[]) {
+    if (!items.length) return Promise.resolve()
+    return this.enqueue(async () => {
+      const state = await this.load()
+      for (const { id } of items) state.inbox.delete(id)
+      await this.persist()
+      for (const { id, key } of items) {
+        const burst = this.bursts.get(key)
+        if (burst) this.bursts.set(key, burst.filter(entry => entry.id !== id))
+      }
     })
   }
 
@@ -99,8 +139,16 @@ export class MessageState {
   }
 
   begin(key: string, uuid: string, now: number) {
-    return this.change(state => {
-      state.pending = [...state.pending.filter(p => now - p.at < PENDING_TTL), { key, uuid, at: now }]
+    return this.enqueue(async () => {
+      const state = await this.load()
+      for (const [id, row] of state.pending) {
+        if (now - row.at >= PENDING_TTL) state.pending.delete(id)
+      }
+      // 不驱逐有效投递锁，容量耗尽时拒绝本次外发。
+      if (state.pending.size >= 500 || state.pending.has(uuid)) throw new Error('投递仍在进行或已达上限')
+      state.pending.set(uuid, { key, uuid, at: now })
+      state.byKey = new Map([...state.pending.values()].map(p => [p.key, p]))
+      await this.persist()
     })
   }
 
@@ -110,21 +158,30 @@ export class MessageState {
 
   seed(ids: string[]) {
     if (!ids.length) return Promise.resolve()
-    return this.change(state => {
-      const seen = new Set(state.inbox)
-      const fresh = ids.filter(id => id && !seen.has(id))
-      if (fresh.length) state.inbox = [...state.inbox, ...fresh]
+    return this.enqueue(async () => {
+      const state = await this.load()
+      const size = state.inbox.size
+      for (const id of ids) if (id) state.inbox.add(id)
+      if (size !== state.inbox.size) await this.persist()
     })
   }
 
   async finish(uuid: string, id?: string, chunks: string[] = []) {
-    const finished = await this.change(state => {
-      const pending = state.pending.find(p => p.uuid === uuid)
-      state.pending = state.pending.filter(p => p.uuid !== uuid)
-      if (id) state.outbox = [...state.outbox, ...new Set([id, ...chunks])]
-      return pending
+    const finished = await this.enqueue(async () => {
+      const state = await this.load()
+      const pending = state.pending.get(uuid)
+      state.pending.delete(uuid)
+      state.byKey = new Map([...state.pending.values()].map(p => [p.key, p]))
+      if (id) {
+        for (const value of [id, ...chunks]) {
+          state.outbox.delete(value)
+          state.outbox.add(value)
+        }
+      }
+      await this.persist()
+      return pending && !state.byKey.has(pending.key) ? pending : undefined
     })
-    // 必须在写入 outbox 后、串行存储操作之外重试，否则会等待自身。
+    // 必须在最后一份回执落盘后、串行存储操作之外重试，否则会等待自身。
     if (finished) await this.replay(finished.key)
   }
 }

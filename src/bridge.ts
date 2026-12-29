@@ -41,7 +41,7 @@ import {
   redactSecrets,
   type ProgressCardBinding
 } from './progress'
-import { JournalProgressReader, type JournalProgress } from './journal'
+import { JournalProgressReader, type JournalCursor, type JournalProgress } from './journal'
 import {
   buildMeetingsCard,
   buildNoticeCard,
@@ -131,7 +131,6 @@ export interface BridgeOptions {
 }
 
 const DEFAULTS = {
-  pollIntervalMs: 2000,
   newChatTimeoutMs: 10_000,
   newChatPollMs: 400,
   chunkLimit: 4000,
@@ -324,7 +323,7 @@ export class Bridge {
   private readonly log: (message: string) => void
   private readonly onRefused?: (refused: LastRefused) => void | Promise<void>
   private readonly dedup: Deduper
-  private readonly pollIntervalMs: number
+  private readonly pollIntervalMs?: number
   /** An explicit test/dev wait; when absent, the saved config decides. */
   private readonly replyTimeoutOverrideMs: number | undefined
   private readonly newChatTimeoutMs: number
@@ -367,7 +366,7 @@ export class Bridge {
     this.log = deps.log
     this.onRefused = deps.onRefused
     this.dedup = deps.dedup ?? new Deduper()
-    this.pollIntervalMs = deps.options?.pollIntervalMs ?? DEFAULTS.pollIntervalMs
+    this.pollIntervalMs = deps.options?.pollIntervalMs
     this.replyTimeoutOverrideMs = deps.options?.replyTimeoutMs
     this.newChatTimeoutMs = deps.options?.newChatTimeoutMs ?? DEFAULTS.newChatTimeoutMs
     this.newChatPollMs = deps.options?.newChatPollMs ?? DEFAULTS.newChatPollMs
@@ -410,6 +409,7 @@ export class Bridge {
     const bound = message.rootId || message.threadId
       ? await this.mappings.threads.find(config.appId, message.chatId, message.rootId, message.threadId)
       : undefined
+    if (this.stopped) return { allowed: false, reason: 'stale' }
     if (bound && (bound.ownerId !== message.senderId || !this.authorized(message, bound))) {
       return { allowed: false, reason: 'not_owner' }
     }
@@ -498,7 +498,7 @@ export class Bridge {
     } finally {
       if (reserved) {
         try {
-          await this.mappings.messages.rollback(message.messageId, key)
+          await this.mappings.messages.rollback([{ id: message.messageId, key }])
         } catch (error) {
           this.log('撤销消息占用失败：' + describeError(error))
         }
@@ -537,10 +537,13 @@ export class Bridge {
     return { allowed: false, reason: 'rate_limited' }
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.stopped = true
     this.mappings.messages.clearRetries()
+    // drain 已取出的项可能已交接，只释放仍在队列中的占用，且必须先于新桥的准入入列。
+    const discarded: { id: string; key: string }[] = []
     for (const [key, queue] of this.queues) {
+      for (const { item } of queue.items) discarded.push({ id: item.messageId, key: item.session ? key : '' })
       queue.items.length = 0
       if (!queue.running) this.queues.delete(key)
     }
@@ -559,6 +562,10 @@ export class Bridge {
       }
     }
     this.settleIdle()
+    await Promise.all([
+      this.mappings.messages.rollback(discarded).catch(error => this.log('撤销队列占用失败：' + describeError(error))),
+      this.mappings.threads.flush().catch(error => this.log('保存话题活跃时间失败：' + describeError(error)))
+    ])
   }
 
   /** Resolves when every queue has drained. */
@@ -699,7 +706,7 @@ export class Bridge {
     if (item.session) {
       const s = item.session
       item.session = await this.mappings.threads.find(s.appId, s.chatId, s.rootMessageId) ?? s
-      if (!this.authorized(item)) return
+      if (this.stopped || !this.authorized(item)) return
     }
     const primaryBot = config.botName.trim()
     const route = resolveRoute(item.content ?? '', primaryBot, config.routableBots)
@@ -864,11 +871,11 @@ export class Bridge {
 
     // The reaction marks only a real turn, not commands or refusals. It is
     // best-effort: a tenant that rejects the emoji never blocks the turn.
-    const reaction = await this.beginReaction(item, config)
+    const finishReaction = this.startReaction(item, config)
     try {
-      await this.runTurn(item, bot, primaryBot, requestText, config)
+      await this.runTurn(item, bot, primaryBot, requestText, config, finishReaction)
     } finally {
-      await this.endReaction(item, reaction)
+      await finishReaction()
     }
   }
 
@@ -879,6 +886,7 @@ export class Bridge {
     primaryBot: string,
     requestText: string,
     config: BridgeConfig,
+    finishReaction: () => Promise<void>,
     override?: {
       mode: 'meeting-ask' | 'meeting-dispatch'
       existingChatId?: string | null
@@ -890,6 +898,7 @@ export class Bridge {
   ): Promise<'done' | 'existing_chat_gone'> {
     const key = mappingKey(item.chatId, bot, primaryBot)
     const dmMapping = !override && !item.session ? await this.mappings.get(key) : null
+    if (this.stopped) return 'done'
     const boundOwner = !override && !item.session ? dmMapping?.ownerBound?.trim() || '' : ''
     const requiresLiveOwner = Boolean(override) || Boolean(boundOwner)
     const liveOwnerGuard = (): boolean => {
@@ -939,6 +948,7 @@ export class Bridge {
       return 'done'
     }
 
+    if (this.stopped) return 'done'
     let orcaChatId = mapping?.orcaChatId ?? null
     if (orcaChatId && !chats.some((chat) => chat.id === orcaChatId && !chat.closed && !chat.home)) {
       // 仅当存活且非 Home 会话时才允许复用；增量会议上下文绝不能落进新建会话。
@@ -1039,6 +1049,7 @@ export class Bridge {
         const forwarded = await this.forward(item, reply.text + dmReminderFooter, config, turnAuthorize)
         if (turnAuthorize && !turnAuthorize()) return 'done'
         if (progress) {
+          void finishReaction()
           const finished = await progress.finish(
             forwarded ? 'done' : 'failed',
             reply.basic,
@@ -1053,6 +1064,7 @@ export class Bridge {
       }
 
       if (progress) {
+        void finishReaction()
         const finished = await progress.finish('timeout', lastBasic, lastDetail)
         if (!finished && (!turnAuthorize || turnAuthorize())) await this.notify(item, config, NOTIFY.timedOut, true)
       } else if (!turnAuthorize || turnAuthorize()) {
@@ -1116,11 +1128,14 @@ export class Bridge {
           }
           throw error
         }
+        if (this.stopped) return null
         const discovered = await discoverNewChat({
           listChats: () => this.listChats(bot), beforeIds, subject,
           timeoutMs: this.newChatTimeoutMs, intervalMs: this.newChatPollMs,
           now: this.now, sleep: this.sleep
         })
+        // 切换身份后新桥可能已绑定同一映射，旧交接的迟到结果不能写回。
+        if (this.stopped) return null
         if (!discovered) {
           this.log('新建 Bot 会话后没有找到新的会话 id')
           await this.notify(item, config, NOTIFY.createFailed, false)
@@ -1151,11 +1166,11 @@ export class Bridge {
                 turns: 1,
                 botName: bot,
                 ...(item.chatType === 'p2p' ? { label } : {})
-              })
+              }, () => !this.stopped)
             } catch (error) {
               this.log(`保存新会话映射失败（不阻断回复）：${describeError(error)}`)
             }
-            if (item.chatType === 'p2p' && item.source !== 'user') {
+            if (!this.stopped && item.chatType === 'p2p' && item.source !== 'user') {
               await this.mappings
                 .recordRecent({
                   feishuChatId: item.chatId,
@@ -1253,6 +1268,7 @@ export class Bridge {
         }
         throw error
       }
+      if (this.stopped) return 'done'
       if (override) {
         try {
           await override.onBoundChat?.(reusedChatId, sentAt)
@@ -1281,12 +1297,12 @@ export class Bridge {
               ...(item.chatType === 'p2p' ? { label } : {}),
               ...(boundOwner ? { ownerBound: boundOwner } : {})
             },
-            turnAuthorize
+            () => !this.stopped && liveOwnerGuard()
           )
         } catch (error) {
           this.log(`更新会话轮次失败（不阻断回复）：${describeError(error)}`)
         }
-        if (item.chatType === 'p2p' && item.source !== 'user') {
+        if (!this.stopped && item.chatType === 'p2p' && item.source !== 'user') {
           await this.mappings
             .recordRecent({
               feishuChatId: item.chatId,
@@ -2255,7 +2271,7 @@ export class Bridge {
               : 1
           await this.withMeetingLock(stateLockKey, async () => {
             // 若并发派单已确认会议结束并完成清理，绝不再将失效绑定写回存储。
-            if (this.endedMeetings.has(meetingEndKey)) return
+            if (this.stopped || this.endedMeetings.has(meetingEndKey)) return
             await this.mappings.saveMeeting({
               feishuChatId: meetingScope,
               botName: targetBot,
@@ -2270,7 +2286,7 @@ export class Bridge {
             })
             saved = true
           })
-          if (saved && item.chatType === 'p2p' && item.source !== 'user') {
+          if (!this.stopped && saved && item.chatType === 'p2p' && item.source !== 'user') {
             await this.mappings
               .recordRecent({
                 feishuChatId: item.chatId,
@@ -2285,7 +2301,7 @@ export class Bridge {
               })
               .catch(() => {})
           }
-        } else if (item.chatType === 'p2p' && item.source !== 'user') {
+        } else if (!this.stopped && item.chatType === 'p2p' && item.source !== 'user') {
           await this.mappings
             .recordRecent({
               feishuChatId: item.chatId,
@@ -2300,9 +2316,9 @@ export class Bridge {
         }
       }
 
-      const reaction = await this.beginReaction(item, config)
+      const finishReaction = this.startReaction(item, config)
       try {
-        const turnResult = await this.runTurn(item, targetBot, primaryBot, requestText, config, {
+        const turnResult = await this.runTurn(item, targetBot, primaryBot, requestText, config, finishReaction, {
           mode: isDispatch ? 'meeting-dispatch' : 'meeting-ask',
           existingChatId: isDispatch ? null : existingMeetingSession?.orcaChatId ?? null,
           requireExistingChat: !isDispatch && !!existingMeetingSession?.pageToken,
@@ -2339,7 +2355,7 @@ export class Bridge {
             }
             return
           }
-          await this.runTurn(item, targetBot, primaryBot, requestText, config, {
+          await this.runTurn(item, targetBot, primaryBot, requestText, config, finishReaction, {
             mode: 'meeting-ask',
             existingChatId: null,
             requireExistingChat: false,
@@ -2349,7 +2365,7 @@ export class Bridge {
           })
         }
       } finally {
-        await this.endReaction(item, reaction)
+        await finishReaction()
       }
     }
 
@@ -2375,6 +2391,13 @@ export class Bridge {
     )
   }
 
+  // 表情与交接并行。正常完成时与终态卡并行清理，提前返回时由 finally 兜底。
+  private startReaction(item: IncomingMessage, config: BridgeConfig) {
+    let ending: Promise<void> | undefined
+    const reaction = this.beginReaction(item, config, () => !!ending)
+    return () => ending ??= reaction.then(handle => this.endReaction(item, handle))
+  }
+
   /**
    * Adds the "processing" reaction. The tenant may not accept OnIt, so the
    * documented fallbacks are tried in order; each failure is silent and the
@@ -2386,7 +2409,8 @@ export class Bridge {
    */
   private async beginReaction(
     item: IncomingMessage,
-    config: BridgeConfig
+    config: BridgeConfig,
+    ending: () => boolean
   ): Promise<ReactionHandle | null> {
     if (!config.onItReaction || item.session?.replyAs === 'user') return null
     // `owner-dm` promises the group sees no reaction; respect it.
@@ -2394,7 +2418,8 @@ export class Bridge {
     const add = this.channel.addReaction
     if (typeof add !== 'function') return null
     for (const emoji of REACTION_FALLBACKS) {
-      if (!this.authorized(item)) return null
+      if (this.stopped || ending() || !this.authorized(item) ||
+          this.replyTarget(item, this.getConfig()).privateMode) return null
       try {
         const added = await add.call(this.channel, item.messageId, emoji)
         const reactionId = typeof added === 'string' ? added.trim() : ''
@@ -2481,28 +2506,24 @@ export class Bridge {
       return bindings.length > 0 ? new ProgressCards(bindings) : null
     }
 
-    // Group chat: the whole chat sees this card, so it is basic only.
-    const base = await this.sendProgressCard(item, item.chatId, bot, startedAt, {
+    const baseTask = this.sendProgressCard(item, item.chatId, bot, startedAt, {
       detail: false,
       replyTo: item.messageId,
       authorize
     })
-    if (!base && item.session) return null
+    // 严格话题必须先确认根消息可回复；普通群的两张卡可独立投递。
+    if (item.session && !(await baseTask)) return null
+    const detailTask = isTrustedDetailSender(item, this.getConfig())
+      ? this.sendProgressCard(item, item.senderId, bot, startedAt, {
+          detail: true,
+          context: detailContext(item),
+          label: '私聊细节卡',
+          authorize: () => (!authorize || authorize()) && isTrustedDetailSender(item, this.getConfig())
+        })
+      : null
+    const [base, detail] = await Promise.all([baseTask, detailTask])
     if (base) bindings.push({ card: base, level: 'basic', primary: true })
-
-    if (isTrustedDetailSender(item, this.getConfig())) {
-      // Private detail card addressed by open_id; `channel.send` maps `ou_…` to
-      // Feishu's open_id receive type with the existing send scope.
-      const detailAuthorize = () =>
-        (!authorize || authorize()) && isTrustedDetailSender(item, this.getConfig())
-      const detail = await this.sendProgressCard(item, item.senderId, bot, startedAt, {
-        detail: true,
-        context: detailContext(item),
-        label: '私聊细节卡',
-        authorize: detailAuthorize
-      })
-      if (detail) bindings.push({ card: detail, level: 'detail' })
-    }
+    if (detail) bindings.push({ card: detail, level: 'detail' })
 
     return bindings.length > 0 ? new ProgressCards(bindings) : null
   }
@@ -2580,30 +2601,34 @@ export class Bridge {
     ) => void,
     wantDetail = false
   ): Promise<{ text: string; basic: ProgressView; detail: ProgressView | null } | null> {
-    const deadline = this.now() + timeoutMs
+    const started = this.now()
+    const deadline = started + timeoutMs
+    const cursor: JournalCursor = {}
     let warned = false
+    let failures = 0
     while (!this.stopped && this.now() < deadline) {
-      // `listChats` only confirms the chat is still open; a failure here must
-      // not stop us from reading the transcript.
-      let chatClosed = false
-      try {
-        const chats = await this.gateway.listChats(bot)
-        chatClosed = !chats.some((candidate) => candidate.id === orcaChatId && !candidate.closed)
-      } catch {
-        // Unknown is not closed: the agent transcript is the stronger signal.
-      }
-
       let reply: ReadReplyResult | null = null
       try {
-        // Read every poll so the card tracks tools as they run.
         reply = await this.gateway.readReply(orcaChatId)
+        failures = 0
       } catch (error) {
+        reply = null
+        if (++failures >= 2 && !this.stopped) {
+          failures = 0
+          try {
+            const chats = await this.listChats(bot)
+            if (!chats.some(chat => chat.id === orcaChatId && !chat.closed)) return null
+          } catch {
+            // 列表读取失败不能证明会话已关闭。
+          }
+        }
         if (!warned) {
           this.log(`轮询 Bot 回复失败：${describeError(error)}`)
           warned = true
         }
       }
 
+      if (this.stopped) return null
       if (reply) {
         // The basic view never reads the journal: it is safe for a group card.
         // Only a detail card pays for `journal.read()`.
@@ -2611,7 +2636,7 @@ export class Bridge {
         let detail: ProgressView | null = null
         if (onProgress && handoffEntryIndex(reply.entries, body) >= 0) {
           basic = progressView(reply.entries, 8, false)
-          if (wantDetail) detail = this.progressFor(orcaChatId, reply.entries)
+          if (wantDetail) detail = this.progressFor(orcaChatId, reply.entries, cursor)
           onProgress(basic, detail, reply.state)
         }
         // A transcript that changed after the send, in a settled state, with a
@@ -2621,7 +2646,6 @@ export class Bridge {
         // waiting and eventually time out: forwarding the newest assistant text
         // instead could hand back the previous turn's answer.
         if (
-          !chatClosed &&
           reply.state !== 'working' &&
           transcriptChanged(baseline, reply.entries)
         ) {
@@ -2629,7 +2653,10 @@ export class Bridge {
           if (typeof text === 'string' && text.trim()) return { text, basic, detail }
         }
       }
-      await this.sleep(this.pollIntervalMs)
+      const now = this.now()
+      const elapsed = now - started
+      const interval = this.pollIntervalMs ?? (elapsed < 10_000 ? 1000 : elapsed < 60_000 ? 1500 : 2000)
+      if (now < deadline) await this.sleep(Math.min(interval, deadline - now))
     }
     return null
   }
@@ -2660,13 +2687,13 @@ export class Bridge {
    * the local journal's thinking/tool arguments merged in. Only called when a
    * detail card exists, so a group's basic card never reads the journal.
    */
-  private progressFor(orcaChatId: string, entries: readonly TranscriptEntry[]): ProgressView {
+  private progressFor(orcaChatId: string, entries: readonly TranscriptEntry[], cursor: JournalCursor): ProgressView {
     const base = progressView(entries, 8, true)
     const journal = this.getJournal()
     if (!journal) return base
     let rich: JournalProgress | null = null
     try {
-      rich = journal.read(orcaChatId)
+      rich = journal.read(orcaChatId, cursor)
     } catch {
       rich = null
     }

@@ -7,7 +7,6 @@ import { RouteConflictError } from './thread-session'
 // for the per-Feishu-chat loop.
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import type { LarkChannel, NormalizedMessage } from '@larksuite/channel'
-import type { Client } from '@larksuiteoapi/node-sdk'
 import {
   Bridge,
   describeError,
@@ -94,7 +93,6 @@ class FeishuBridgeRuntime {
   private readonly orca: OrcaWorkerApi
   private cliInstance: OrcaCli | null = null
   private readonly mappings: MappingStore
-  private readonly dedup = new Deduper()
   private readonly chatNames = new Map<string, string | undefined>()
   private readonly qrAuth: QrAuthManager
   /** Every secret seen this run, so the SDK logger redacts all of them. */
@@ -111,7 +109,6 @@ class FeishuBridgeRuntime {
   private bridge: Bridge | null = null
   private readonly storage: JsonStorage
   private readonly userCli = new LarkCli()
-  private botClient?: Client
   private outbound?: LarkChannel
   private poller?: UserPollSource
   private pollError: string | null = null
@@ -189,6 +186,7 @@ class FeishuBridgeRuntime {
 
   async init(): Promise<void> {
     await this.loadState()
+    await this.mappings.warm().catch(error => this.log('预读会话状态失败：' + describeError(error)))
     if (this.config.appId && this.hasSecret) {
       void this.connect().catch(() => {})
     } else {
@@ -201,9 +199,9 @@ class FeishuBridgeRuntime {
     this.disposed = true
     this.poller?.stop()
     this.qrAuth.cancelAll()
-    this.bridge?.stop()
+    const flushed = this.bridge?.stop() ?? this.mappings.threads.flush()
     this.bridge = null
-    await this.closeChannel()
+    await Promise.all([flushed, this.closeChannel()])
     this.state = 'disconnected'
   }
 
@@ -301,6 +299,7 @@ class FeishuBridgeRuntime {
 
     const fullInput = input as Exclude<ConfigSaveRequest, { meetingExcludedBotDelta: unknown }>
     const previousAppId = this.config.appId
+    const previousOwner = this.config.ownerOpenId
     const previousDomain = this.config.domain
     const hasChannel = this.channel !== null || this.state === 'connecting'
     const nextMeetingExcluded =
@@ -338,6 +337,10 @@ class FeishuBridgeRuntime {
         this.resetIdentity()
         this.setState('disconnected')
         await this.closeChannel()
+      } else if (previousOwner !== next.ownerOpenId) {
+        const hadBridge = !!this.bridge
+        this.resetBridge()
+        if (hadBridge) this.ensureBridge()
       }
       this.syncPoller()
     } catch (error) {
@@ -480,10 +483,15 @@ class FeishuBridgeRuntime {
 
   private resetIdentity() {
     this.identityVersion++
-    this.bridge?.stop()
-    this.bridge = null
-    this.botClient = undefined
     this.outbound = undefined
+    this.resetBridge()
+  }
+
+  private resetBridge() {
+    this.chatNames.clear()
+    void this.bridge?.stop()
+    this.bridge = null
+    void this.mappings.reset().catch(error => this.log('重置会话索引失败：' + describeError(error)))
     this.poller?.stop()
     this.poller = undefined
     this.pollerConfig = ''
@@ -494,7 +502,7 @@ class FeishuBridgeRuntime {
   private ensureBridge(): Bridge {
     if (this.bridge) return this.bridge
     const outbound = () => {
-      if (!this.outbound) throw new Error('Bot 客户端未配置')
+      if (!this.outbound || this.bridge !== bridge) throw new Error('Bot 客户端未配置')
       return this.outbound
     }
     const port: ChannelPort = {
@@ -509,15 +517,14 @@ class FeishuBridgeRuntime {
         await outbound().removeReaction(messageId, reactionId)
       }
     }
-    const version = this.identityVersion
-    this.bridge = new Bridge({
+    const bridge: Bridge = new Bridge({
       gateway: this.cli,
-      botClient: () => this.botClient,
+      botClient: () => outbound().rawClient,
       userCli: this.userCli,
       meetings: this.userCli,
       userReferences: new ReferenceExpander(this.userCli),
       onUserError: error => {
-        if (this.poller && version === this.identityVersion && (error || this.userReplyError)) {
+        if (this.poller && this.bridge === bridge && (error || this.userReplyError)) {
           this.setPollStatus(error, 'reply')
         }
       },
@@ -526,12 +533,12 @@ class FeishuBridgeRuntime {
       getConfig: () => this.config,
       log: (message) => this.log(message),
       onRefused: (refused) => this.recordRefused(refused),
-      dedup: this.dedup,
       references: new ReferenceExpander({
         fetchRawMessage: (messageId) => outbound().fetchRawMessage(messageId)
       })
     })
-    return this.bridge
+    this.bridge = bridge
+    return bridge
   }
 
   private get pollerError() {
@@ -626,14 +633,13 @@ class FeishuBridgeRuntime {
       let channel: LarkChannel | null = null
       try {
         // 延迟初始化重型飞书 SDK，未配置应用或仅走个人自 @ 时省去启动加载耗时与堆占用。
-        const [{ createLarkChannel }, { Client, Domain }] = await Promise.all([
+        const [{ createLarkChannel }, { Domain }] = await Promise.all([
           import('@larksuite/channel'),
           import('@larksuiteoapi/node-sdk')
         ])
         if (obsolete()) return cancelled
         const domain = this.config.domain === 'lark' ? Domain.Lark : Domain.Feishu
         const logger = createRedactingLogger({ secrets: [secret, ...this.redactedSecrets] })
-        this.botClient = new Client({ appId, appSecret: secret, domain, logger, loggerLevel: 0 })
         channel = createLarkChannel({
           appId,
           appSecret: secret,
@@ -690,6 +696,7 @@ class FeishuBridgeRuntime {
   private disconnect(): Promise<ActionResult> {
     const run = async (): Promise<ActionResult> => {
       await this.closeChannel()
+      await this.mappings.threads.flush().catch(error => this.log('保存话题活跃时间失败：' + describeError(error)))
       this.setState('disconnected')
       return { ok: true }
     }
@@ -735,6 +742,7 @@ class FeishuBridgeRuntime {
 
   private onMessage(channel: LarkChannel, message: NormalizedMessage): void {
     if (this.disposed || !this.bridge || this.outbound !== channel) return
+    const bridge = this.bridge
     if (!message?.chatId) return
     if (!validRoute(message.messageId, message.rootId, message.threadId)) return this.logDrop('invalid_route')
 
@@ -754,9 +762,9 @@ class FeishuBridgeRuntime {
       ) {
         chatName = await this.resolveChatName(channel, message.chatId)
       }
-      if (this.outbound !== channel) return
+      if (this.outbound !== channel || this.bridge !== bridge) return
       const item = fromChannel(message, chatName)
-      const decision = await this.bridge?.handleMessage(item)
+      const decision = await bridge.handleMessage(item)
       if (decision && !decision.allowed && decision.reason !== 'duplicate' && decision.reason !== 'pending') {
         this.logDrop(decision.reason)
       }
@@ -771,6 +779,7 @@ class FeishuBridgeRuntime {
     chatId: string
   ): Promise<string | undefined> {
     if (this.chatNames.has(chatId)) return this.chatNames.get(chatId)
+    const bridge = this.bridge
     let name: string | undefined
     try {
       const info = await channel.getChatInfo(chatId)
@@ -778,6 +787,7 @@ class FeishuBridgeRuntime {
     } catch {
       name = undefined
     }
+    if (this.bridge !== bridge || this.outbound !== channel) return undefined
     if (this.chatNames.size >= 200) this.chatNames.clear()
     this.chatNames.set(chatId, name)
     return name

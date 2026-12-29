@@ -505,3 +505,14 @@ test('an unexpanded %VAR% cannot turn a hostile env value into a command', winOn
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('agent read 缺失有效 entries 数组时按读失败处理，不能伪装成空记录', async () => {
+  const state = createStateFile({ readSequence: { chat: [{ entries: 'bad' }] } })
+  try {
+    const cli = new OrcaCli({ command: fakeOrcaScript, env: fakeEnv(state.path) })
+    await assert.rejects(cli.readReply('chat'),
+      (error: unknown) => error instanceof OrcaCliError && error.code === 'cli_bad_output')
+  } finally {
+    state.cleanup()
+  }
+})

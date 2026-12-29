@@ -209,7 +209,7 @@ test('显式根与已知 thread_id 冲突时拒绝，即使该根尚未绑定', 
   assert.equal(ctx.plain.length, 0)
 })
 
-test('主列表首行冲突不阻塞同页或下页自 @，重叠轮询不重发，仅 pending 保留游标', async () => {
+test('主列表首行冲突不阻塞同页或下页自 @，重叠轮询不重发，pending 和重复页均不改写游标', async () => {
   for (const pending of [false, true]) {
     const storage = memoryStorage()
     const ctx = setup('user', storage)
@@ -245,7 +245,7 @@ test('主列表首行冲突不阻塞同页或下页自 @，重叠轮询不重发
       assert.deepEqual(ctx.calls.map(c => c.path.message_id), ['om_a'])
       assert.equal(ctx.sent.length, 3)
       const cursors = await storage.get('personalCursors') as Record<string, unknown>
-      assert.deepEqual(Object.values(cursors), [{ start: now, at: pending ? now : clock }])
+      assert.deepEqual(Object.values(cursors), [{ start: now, at: pending ? now : now + 8000 }])
     }
     assert.deepEqual(drops, ['route_conflict', 'route_conflict'])
     assert.deepEqual(errors, [null, null, null])
@@ -765,5 +765,21 @@ test('受损的存储字段不影响有效去重记录与话题', async () => {
   await storage.set('threadSessions', [null, { ...session, threadId: 1 }, { ...session, personal: 'false' },
     { ...session, rootMessageId: ' ' }, { ...session, threadId: ' ' },
     { ...session, createdAt: 'now' }, session])
-  assert.deepEqual(await ctx.mappings.threads.all(), [session])
+  assert.deepEqual(await new MappingStore(storage).threads.all(), [session])
+})
+
+test('停止桥接等待最后一次活跃刷新落盘，重启后仍按原话题和 Owner 校验', async () => {
+  const storage = memoryStorage()
+  const ctx = setup('bot', storage)
+  await ctx.turn(personal('root', '@_user_1 hi'))
+  const [bound] = await ctx.mappings.threads.all()
+  await ctx.mappings.threads.save(bound, { lastActiveAt: now + 1000 })
+  await ctx.bridge.stop()
+  const restart = setup('bot', storage)
+  const found = await restart.mappings.threads.find(bound.appId, group, 'root', bound.threadId)
+  assert.equal(found?.lastActiveAt, now + 1000)
+  restart.config.ownerOpenId = 'ou_other_example'
+  assert.deepEqual(await restart.bridge.handleMessage(personal('next', 'follow', 'root')),
+    { allowed: false, reason: 'not_owner' })
+  assert.equal(restart.sent.length + restart.calls.length + restart.reactions.length, 0)
 })

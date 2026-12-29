@@ -78,7 +78,7 @@
 1. **入站标准化与去重**：Bot WS（已通过 `maxMessages: 1` 关闭跨话题聚合）或 User Poller（`lark-cli --as user`）进入统一策略门禁，通过持久化 `inbox` / `outbox` 与内存 `Deduper` 双重去重；WS 消息若撞上同话题发送 `pending` 窗口会暂存并在回执落盘后自动重入准入，不再静默丢弃。
 2. **话题映射与并发控制**：普通模式按 `(chatId, bot)` 映射，话题模式按 `(appId, chatId, rootMessageId)` 独立映射并支持 `thread_id` 反查；同一话题内串行排队、不同话题并发等待，同一 Bot 建聊与发现通过互斥锁串行化。
 3. **安全引用展开**：仅按需展开当前消息直接引用的 `parent_id` 或 `merge_forward`（上限 3 层嵌套 / 50 条 / 每条 500 字 / 总计 6000 字 / 8 秒超时），发送者匿名化为 `Owner` / `Bot` / `User N`，包裹在 `<<<REFERENCE_CONTEXT ... REFERENCE_CONTEXT>>>` 不可信边界中，不申请 `im:resource`、不下载图片或文件。
-4. **本地 Handoff 与精确归属**：通过权限为 `0600` 的临时文件执行 `orca orchestration send --from plugin:feishu-bridge-personal --type handoff`（用完即删）；新会话使用带 10 位随机标记的标题（遵循 Orca 80 UTF-16 单元预算）严格匹配发现，并每 2 秒轮询 `orca agent read`，依据正文前缀 + 唯一 `[ref: <message_id>]` 精确归属本轮最终 `assistant` 回复（不依赖易为空的 `lastSaid` 预览）。
+4. **本地 Handoff 与精确归属**：通过权限为 `0600` 的临时文件执行 `orca orchestration send --from plugin:feishu-bridge-personal --type handoff`（用完即删）；新会话使用带 10 位随机标记的标题（遵循 Orca 80 UTF-16 单元预算）严格匹配发现，并轮询 `orca agent read`（前 10 秒间隔 1 秒，10–60 秒间隔 1.5 秒，之后间隔 2 秒；连续两次读取失败才复核会话存活），依据正文前缀 + 唯一 `[ref: <message_id>]` 精确归属本轮最终 `assistant` 回复（不依赖易为空的 `lastSaid` 预览）。
 5. **严格回传与分段幂等**：去除 ANSI 后按 4000 字符（代码围栏安全闭合并重开）分段发送；话题模式逐段带可复现 UUID 直调回复接口，已拿到外部成功回执时本地存储异常只记日志绝不二次重发。
 
 ---
@@ -181,7 +181,7 @@ orca plugin dev reload . --approve <fingerprint>
 | `replyAs: "user"` | **以当前授权本人身份**调用 `lark-cli im +messages-reply --as user --reply-in-thread`（正文走 `stdin`）回复话题；需授予 `im:message.send_as_user` 与 `im:message`。缺权限时 fail-closed 记录真实缺失 scope，**绝不偷偷切 Bot 补发**；每段固定带 `[Orca · BotName]` 前缀，不加表情、不发进度卡。 |
 | `followUp` | 默认 `owner`：话题建好后你在该话题内直接打字即可续聊，自动忽略其他群成员；设为 `explicit` 则每轮均需显式自 `@`、`@机器人` 或输入私聊前缀。 |
 
-- **防漏与防历史回放**：首次初始化只有成功完成列表读取与启动边界 `seed` 后才会提交游标（失败自动重试，精确时间戳按启动边界过滤）；后续轮询保留 90 秒窗口重叠、断线最多回补 5 分钟；最多 2 路并发，优先筛选可轮询的最近 24 小时前 20 个活跃话题（`owner-dm` 与无 `threadId` 会话不挤占名额）。
+- **防漏与防历史回放**：首次初始化只有成功完成列表读取与启动边界 `seed` 后才会提交游标（失败自动重试，精确时间戳按启动边界过滤）；后续轮询保留 90 秒窗口重叠、断线最多回补 5 分钟，空页只在内存推进扫描位置；最多 2 路并发，优先筛选可轮询的最近 24 小时前 20 个活跃话题（`owner-dm` 与无 `threadId` 会话不挤占名额）。5 分钟内活跃的话题每轮读取，5–60 分钟和更早的话题分别至少间隔 30 秒、120 秒，按各自上次成功读取时间回补。
 - **四层防回声与熔断**：发送前登记 `pending` 锁、回执写入持久化 `outbox`、拒绝 `[Orca · ` 前缀消息并中和输出里的 `<at>` / `@all` 标签；60 秒内第 7 次自动续聊触发熔断暂停该话题，显式自 `@` 发送 `/new` 可重置恢复。
 
 ---
@@ -213,7 +213,7 @@ orca plugin dev reload . --approve <fingerprint>
 - **主标签页宽屏与分组设置面板**：除右侧栏外，通过 `customEditors` + `newFiles` 支持打开 `.feishu-bridge-personal` 文件进入宽屏面板（macOS grouped inset 风格），与侧栏实时双向同步且按字段隔离草稿脏状态（多面板同时编辑不会互相覆盖已关闭的个人配置）。
 - **结构化交互卡片与私聊轻提醒**：`/status`、`/chats`、`/use`、`/meet` 及操作提示优先发送飞书结构化交互卡片（所有动态标题/ID 经脱敏与 `lark_md` 转义，不支持卡片的通道自动降级为纯文本）；私聊会话跨日或自第 15 轮起每 5 轮附带一行 `/new` / `/chats` 轻提醒，防止单会话无限滚雪球。
 - **处理状态表情 (`OnIt`)**：默认开启，开始处理时添加 `OnIt`（租户不支持时依次回退 `EYES`、`THUMBSUP`），结束后按 `reaction_id` 精确删除；`owner-dm` 与 `user` 本人话题下不加表情。
-- **分级进度卡片（默认关闭）**：开启后每 2 秒轮询并按 1.5 秒节流原地更新卡片（仅在确认本轮 handoff 已进入 transcript 后更新，避免短暂展示上一轮步骤）：
+- **分级进度卡片（默认关闭）**：开启后随回复自适应轮询，并按 1.5 秒节流原地更新卡片（仅在确认本轮 handoff 已进入 transcript 后更新，避免短暂展示上一轮步骤）：
   - **群聊基础卡**：仅显示状态、工具名/状态与耗时，不读本机日志库。
   - **私聊 / 信任发送者细节卡**：仅私聊或 **`open_id` 命中 DM 白名单的信任发送者**（含 `owner-dm` 模式下同样受 `dmAllowlist` 约束）可见思考摘要、工具参数、最新一步输出首行、等待确认与错误文本；数据从本机 Orca SQLite 聊天日志库只读提取，并在渲染前对 `sk-…`、`ghp_…`、`AKIA…`、`Bearer …`、`app_secret=…` 等常见凭据进行 `[已隐藏]` 脱敏兜底。
 

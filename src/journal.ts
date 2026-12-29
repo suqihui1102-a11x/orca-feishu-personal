@@ -25,6 +25,20 @@ export interface JournalProgress {
   thinking?: string
 }
 
+// 水位只由当前等待回合持有，不缓存原始 payload 或跨回合复用。
+interface SummaryRow {
+  ordinal: number
+  itemId: string
+  payloadLength: number
+  step?: RichStep
+  thinking?: string
+}
+
+export interface JournalCursor {
+  sessionId?: string
+  rows?: SummaryRow[]
+}
+
 export interface JournalProgressOptions {
   log?: (message: string) => void
   /** An explicit user-data directory to look in first. */
@@ -179,6 +193,7 @@ export class JournalProgressReader {
   private queryStmt: SqliteStatement | null = null
   private disabled = false
   private hasSubagentColumn = false
+  private hasItemId = false
   private loggedMissing = false
   private loggedUnavailable = false
 
@@ -191,16 +206,30 @@ export class JournalProgressReader {
   }
 
   /** The current turn's thinking and rich tool steps; null when unavailable. */
-  read(sessionId: string): JournalProgress | null {
+  read(sessionId: string, cursor: JournalCursor = {}): JournalProgress | null {
     if (this.disabled) return null
     const id = typeof sessionId === 'string' ? sessionId.trim() : ''
     if (!id) return null
     const db = this.open()
     if (!db) return null
 
+    let previous = cursor.sessionId === id ? cursor.rows ?? [] : []
+    // 尾行可能原位追加输出，未结束工具也要重新读，避免沿用旧状态。
+    const running = previous.find(r => r.step?.state === 'running' || r.step?.state === 'pending')
+    const checkpoint = running ?? previous.at(-1)
+    if (!checkpoint?.itemId) previous = []
+    const from = checkpoint?.itemId ? checkpoint.ordinal : Number.MIN_SAFE_INTEGER
     let rows: unknown[]
     try {
-      rows = this.query(db, id)
+      rows = this.query(db, id, from)
+      const anchor = asRecord(rows.at(-1))
+      if (previous.length && checkpoint && rows.length < this.maxRows &&
+          (anchor?.ordinal !== from || anchor.item_id !== checkpoint.itemId ||
+           asString(anchor.payload_json).length < checkpoint.payloadLength)) {
+        // 截断重建可能复用 ordinal，水位行换 ID 或内容缩短时重新确定回合边界。
+        previous = []
+        rows = this.query(db, id, Number.MIN_SAFE_INTEGER)
+      }
     } catch {
       // The connection may have gone stale (WAL checkpoint, Orca restart): try
       // exactly once more with a fresh read-only connection.
@@ -211,13 +240,15 @@ export class JournalProgressReader {
         return null
       }
       try {
-        rows = this.query(reopened, id)
+        previous = []
+        rows = this.query(reopened, id, Number.MIN_SAFE_INTEGER)
       } catch {
         this.disable('读取聊天日志失败，进度卡片退回工具名。')
         return null
       }
     }
-    return this.mapRows(rows)
+    cursor.sessionId = id
+    return this.mapRows(rows, previous, cursor)
   }
 
   close(): void {
@@ -252,6 +283,7 @@ export class JournalProgressReader {
         return null
       }
       this.hasSubagentColumn = columns.has('subagent_row')
+      this.hasItemId = columns.has('item_id')
       this.db = db
       return db
     } catch {
@@ -260,33 +292,36 @@ export class JournalProgressReader {
     }
   }
 
-  private query(db: SqliteDatabase, sessionId: string): unknown[] {
+  private query(db: SqliteDatabase, sessionId: string, from: number): unknown[] {
     if (!this.queryStmt) {
       const subagent = this.hasSubagentColumn ? ' AND subagent_row = 0' : ''
-      const sql = `SELECT ordinal, kind, message_role, payload_json
+      const sql = `SELECT ordinal, ${this.hasItemId ? 'item_id,' : ''} kind, message_role, payload_json
         FROM journal_items
-        WHERE session_id = ? AND root = 1 AND hidden = 0${subagent}
+        WHERE session_id = ? AND ordinal >= ? AND root = 1 AND hidden = 0${subagent}
         ORDER BY ordinal DESC LIMIT ?`
       this.queryStmt = db.prepare(sql)
     }
-    const rows = this.queryStmt.all(sessionId, this.maxRows)
+    const rows = this.queryStmt.all(sessionId, from, this.maxRows)
     return Array.isArray(rows) ? rows : []
   }
 
-  private mapRows(rowsDesc: unknown[]): JournalProgress | null {
-    // 行已按 ordinal DESC 返回：从最新记录向前扫描，遇到本轮 user 边界立即停止，避免解析前序几百行无关 JSON。
-    const turnBodies: JournalBody[] = []
+  private mapRows(rowsDesc: unknown[], previous: SummaryRow[], cursor: JournalCursor): JournalProgress | null {
+    const delta: SummaryRow[] = []
+    let boundary = false
     for (const row of rowsDesc) {
       const record = asRecord(row)
-      const body = record ? parseBody(record.payload_json) : null
-      if (body && body.kind === 'message' && body.role === 'user') break
-      if (body) turnBodies.push(body)
-    }
-
-    const steps: RichStep[] = []
-    let thinking: string | undefined
-    for (let index = turnBodies.length - 1; index >= 0; index -= 1) {
-      const body = turnBodies[index]
+      if (!record || typeof record.ordinal !== 'number') continue
+      const summary: SummaryRow = {
+        ordinal: record.ordinal, itemId: asString(record.item_id), payloadLength: asString(record.payload_json).length
+      }
+      delta.push(summary)
+      const body = parseBody(record.payload_json)
+      if ((record.kind === 'message' && record.message_role === 'user') ||
+          (body?.kind === 'message' && body.role === 'user')) {
+        boundary = true
+        break
+      }
+      if (!body) continue
       if (body.kind === 'tool-call') {
         const name = sanitizeCliText(asString(body.name), 60) || '工具'
         const state = asString(body.state) || undefined
@@ -296,14 +331,23 @@ export class JournalProgressReader {
         if (state) step.state = state
         if (detail) step.detail = detail
         if (output) step.output = output
-        steps.push(step)
+        summary.step = step
       } else if (body.kind === 'message' && body.role === 'reasoning') {
         const text = sanitizeCliText(blockText(body.blocks), DEFAULTS.thinkingLength)
-        if (text) thinking = text
+        if (text) summary.thinking = text
       }
     }
 
-    const trimmed = this.maxSteps > 0 ? steps.slice(-this.maxSteps) : []
+    const oldest = delta.at(-1)?.ordinal
+    const kept = boundary || oldest === undefined ? [] : previous.filter(row => row.ordinal < oldest)
+    cursor.rows = kept.concat(delta.reverse()).slice(-this.maxRows)
+    const steps: RichStep[] = []
+    let thinking: string | undefined
+    for (const summary of cursor.rows) {
+      if (summary.step) steps.push({ ...summary.step })
+      if (summary.thinking) thinking = summary.thinking
+    }
+    const trimmed = steps.slice(-this.maxSteps)
     // Only the newest step keeps its output; older outputs would flood the card.
     for (let index = 0; index < trimmed.length - 1; index += 1) {
       delete trimmed[index].output
